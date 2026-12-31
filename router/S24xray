@@ -44,12 +44,19 @@ do_start() {
   stop_fallback
   "$BIN" run -c "$CONF" >> "$LOGFILE" 2>&1 &
   echo $! > "$PIDFILE"
-  sleep 1
+  # быстрое ожидание старта: обычно процесс жив через 20-50 мс
+  i=0
+  while [ "$i" -lt 20 ]; do
+    is_running && break
+    usleep 25000
+    i=$((i + 1))
+  done
   if ! is_running; then
     echo "xray: не запустился, см. $LOGFILE" >&2
     rm -f "$PIDFILE"
     return 1
   fi
+  usleep 50000
   if [ -x "$RULES" ] && ! "$RULES" up; then
     echo "xray: не удалось применить правила iptables" >&2
     return 1
@@ -59,9 +66,21 @@ do_start() {
 
 do_kill() {
   if is_running; then
-    kill "$(cat "$PIDFILE")" 2>/dev/null
-    sleep 1
-    kill -9 "$(cat "$PIDFILE")" 2>/dev/null || true
+    p=$(cat "$PIDFILE" 2>/dev/null)
+    kill "$p" 2>/dev/null
+    i=0
+    while kill -0 "$p" 2>/dev/null && [ "$i" -lt 40 ]; do
+      usleep 25000
+      i=$((i + 1))
+    done
+    if kill -0 "$p" 2>/dev/null; then
+      kill -9 "$p" 2>/dev/null || true
+      i=0
+      while kill -0 "$p" 2>/dev/null && [ "$i" -lt 20 ]; do
+        usleep 25000
+        i=$((i + 1))
+      done
+    fi
   fi
   rm -f "$PIDFILE"
 }

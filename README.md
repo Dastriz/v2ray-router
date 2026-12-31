@@ -112,8 +112,11 @@ sh /opt/etc/xray/uninstall.sh --keep-package
 оформлено как транзакция, которую роутер доводит или откатывает сам:
 
 - **apply (ключ/список)**: бэкап → pending-маркер → подмена → `xray -test`
-  → рестарт → **проверка реального запроса через VPN** (socks-local →
-  `generate_204`). Любой сбой — откат к прежнему и рестарт на старом.
+  → **проверка нового конфига на боковых портах** (`stage-check.sh`:
+  временный Xray на 12346/10809, `xray -test` и запуск без живого трафика) →
+  быстрое переключение живого Xray (без 2-секундной паузы) → проверка
+  реального запроса через VPN (`generate_204`). Если новый конфиг не прошёл
+  проверку, живой Xray вообще не перезапускается — откат только файлов.
   Успех — снимок в `/opt/etc/xray/good/`.
 - **оборванный apply**: если процесс убит на середине (pending остался,
   lock-процесс мёртв), cron-сторож в течение минуты сам откатит цель
@@ -156,6 +159,7 @@ sh /opt/etc/xray/uninstall.sh --keep-package
 | `/opt/etc/xray/domains.txt` | список доменов (правки через GUI / vpntool / `xray-ai`) |
 | `/opt/etc/xray/outbound.json` | proxy-outbound (ключ VPN: VLESS/REALITY/xhttp) |
 | `/opt/etc/xray/gen-config.sh` | собирает `config.json` из `outbound.json` + `domains.txt`, проверяет `xray -test` |
+| `/opt/etc/xray/stage-check.sh` | проверяет новый `config.json` на боковых портах (12346/10809: `xray -test` + запуск) до переключения живого Xray |
 | `/opt/etc/xray/config.json` | сгенерированный конфиг Xray |
 | `/opt/etc/xray/config.killswitch.json` | резервный конфиг для kill switch: домены списка → `block`, остальное → `direct` |
 | `/opt/etc/xray/apply.sh` | атомарное применение `outbound`/`domains`: lock, бэкап, pending, `xray -test`, рестарт, health-check, откат |

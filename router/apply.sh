@@ -91,18 +91,37 @@ health_check() {
   return 1
 }
 
+live_alive() {
+  [ -f /opt/var/run/xray.pid ] || return 1
+  p=$(cat /opt/var/run/xray.pid 2>/dev/null)
+  case "$p" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$p" 2>/dev/null
+}
+
 rollback() {
   if [ -f "$bd/$(basename "$target")" ]; then
     cp "$bd/$(basename "$target")" "$target"
   fi
-  "$GEN" >/dev/null 2>&1 || true
-  "$INIT" restart >/dev/null 2>&1 || true
+  [ -f "$bd/config.json" ] && cp "$bd/config.json" "$DIR/config.json"
+  [ -f "$bd/config.killswitch.json" ] && cp "$bd/config.killswitch.json" "$DIR/config.killswitch.json"
+  # если живой xray ещё работает — не трогаем его, трафик не прерывается
+  if ! live_alive; then
+    "$GEN" >/dev/null 2>&1 || true
+    "$INIT" restart >/dev/null 2>&1 || true
+  fi
   echo "apply: откат к прежнему $kind" >&2
 }
 
 mv "$new" "$target" || { rm -f "$new"; echo "apply: не удалось записать $target" >&2; exit 1; }
 
 if ! "$GEN"; then
+  rollback
+  exit 1
+fi
+
+# Проверка нового конфига на боковых портах, без остановки живого xray.
+if ! "$DIR/stage-check.sh" "$DIR/config.json"; then
+  echo "apply: новый конфиг не прошёл проверку, откат" >&2
   rollback
   exit 1
 fi

@@ -24,7 +24,7 @@ TSP=$(date +%Y%m%d-%H%M%S)
 BD="$BACK/scripts-$TSP"
 
 # набор скриптов (всё, кроме данных: domains.txt, outbound*.json)
-FILES="gen-config.sh apply.sh redirect-rules.sh watchdog.sh killswitch.sh restore.sh xray-ai install.sh uninstall.sh update.sh"
+FILES="gen-config.sh apply.sh stage-check.sh redirect-rules.sh watchdog.sh killswitch.sh restore.sh xray-ai install.sh uninstall.sh update.sh"
 for f in $FILES S24xray 120-xray-redirect.sh; do
   [ -s "$SRC/$f" ] || { echo "update: в каталоге нет или пуст $f" >&2; exit 1; }
 done
@@ -73,6 +73,13 @@ put() {
   cp "$src" "$dst.new.$$" && chmod +x "$dst.new.$$" && mv "$dst.new.$$" "$dst"
 }
 
+live_alive() {
+  [ -f /opt/var/run/xray.pid ] || return 1
+  p=$(cat /opt/var/run/xray.pid 2>/dev/null)
+  case "$p" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$p" 2>/dev/null
+}
+
 rollback_scripts() {
   for f in $FILES; do
     [ -f "$BD/$f" ] && put "$BD/$f" "$DIR/$f"
@@ -81,7 +88,10 @@ rollback_scripts() {
   [ -f "$BD/120-xray-redirect.sh" ] && put "$BD/120-xray-redirect.sh" "$HOOK"
   [ -f "$DIR/watchdog.sh" ] && put "$DIR/watchdog.sh" "$CRON"
   "$DIR/gen-config.sh" >/dev/null 2>&1 || true
-  "$INIT" restart >/dev/null 2>&1 || true
+  # живой xray до перезапуска не трогали — перезапускаем только если он мёртв
+  if ! live_alive; then
+    "$INIT" restart >/dev/null 2>&1 || true
+  fi
   ROLLED_BACK=1
   echo "update: откат скриптов из $BD" >&2
 }
@@ -95,6 +105,12 @@ put "$DIR/watchdog.sh" "$CRON" || { rollback_scripts; exit 1; }
 mkdir -p /opt/etc/cron.1min /opt/etc/ndm/netfilter.d
 
 if ! "$DIR/gen-config.sh"; then
+  rollback_scripts
+  exit 1
+fi
+
+if ! "$DIR/stage-check.sh" "$DIR/config.json"; then
+  echo "update: новый конфиг не прошёл проверку на боковых портах" >&2
   rollback_scripts
   exit 1
 fi

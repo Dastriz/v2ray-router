@@ -26,7 +26,7 @@ fi
 
 mkdir -p "$DIR" /opt/etc/init.d /opt/etc/ndm/netfilter.d /opt/etc/cron.1min /opt/var/log /opt/var/run
 
-for f in gen-config.sh apply.sh redirect-rules.sh watchdog.sh xray-ai killswitch.sh restore.sh update.sh; do
+for f in gen-config.sh apply.sh stage-check.sh redirect-rules.sh watchdog.sh xray-ai killswitch.sh restore.sh update.sh; do
   cp "$SRC/$f" "$DIR/$f"
   chmod +x "$DIR/$f"
 done

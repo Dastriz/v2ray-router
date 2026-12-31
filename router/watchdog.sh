@@ -129,7 +129,7 @@ if [ -f "$UPDATE_PENDING" ]; then
       cp "$1" "$2.new.$$" && chmod +x "$2.new.$$" && mv "$2.new.$$" "$2"
     }
     if [ -n "$backup" ] && [ -d "$backup" ]; then
-      for f in gen-config.sh apply.sh redirect-rules.sh watchdog.sh killswitch.sh restore.sh xray-ai install.sh uninstall.sh update.sh; do
+      for f in gen-config.sh apply.sh stage-check.sh redirect-rules.sh watchdog.sh killswitch.sh restore.sh xray-ai install.sh uninstall.sh update.sh; do
         [ -f "$backup/$f" ] && restore_file "$backup/$f" "$DIR/$f"
       done
       [ -f "$backup/S24xray" ] && restore_file "$backup/S24xray" "$INIT"

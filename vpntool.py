@@ -69,7 +69,7 @@ R_CURL = "/opt/bin/curl"
 
 # скрипты, которые vpntool.py push заливает на роутер (данные domains/outbound не трогаются)
 PUSH_FILES = (
-    "gen-config.sh", "apply.sh", "redirect-rules.sh", "watchdog.sh",
+    "gen-config.sh", "apply.sh", "stage-check.sh", "redirect-rules.sh", "watchdog.sh",
     "killswitch.sh", "restore.sh", "xray-ai", "update.sh",
     "S24xray", "120-xray-redirect.sh", "install.sh", "uninstall.sh",
 )
