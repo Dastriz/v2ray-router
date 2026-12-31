@@ -122,9 +122,11 @@ if ! "$INIT" restart; then
 fi
 
 health_check() {
+  # VLESS-выход после перезапуска может несколько секунд не отдавать новую
+  # сессию — даём до ~36 секунд, чтобы не откатывать рабочие скрипты зря.
   i=0
-  while [ $i -lt 3 ]; do
-    code=$(/opt/bin/curl -s -o /dev/null -w '%{http_code}' -m 10 \
+  while [ $i -lt 18 ]; do
+    code=$(/opt/bin/curl -s -o /dev/null -w '%{http_code}' -m 8 \
       --socks5-hostname 127.0.0.1:10808 https://www.gstatic.com/generate_204 2>/dev/null)
     [ "$code" = "204" ] && return 0
     i=$((i + 1))

@@ -79,10 +79,12 @@ if [ "$kind" = domains ]; then
 fi
 
 health_check() {
-  # реальный запрос через VPN: socks-local всегда идёт в proxy
+  # реальный запрос через VPN: socks-local всегда идёт в proxy.
+  # После перезапуска VLESS-выход может не отдавать новую сессию несколько
+  # секунд, пока не отпустит прежнюю, поэтому ждём до ~36 секунд.
   i=0
-  while [ $i -lt 3 ]; do
-    code=$("$CURL" -s -o /dev/null -w '%{http_code}' -m 10 \
+  while [ $i -lt 18 ]; do
+    code=$("$CURL" -s -o /dev/null -w '%{http_code}' -m 8 \
       --socks5-hostname 127.0.0.1:10808 https://www.gstatic.com/generate_204 2>/dev/null)
     [ "$code" = "204" ] && return 0
     i=$((i + 1))
