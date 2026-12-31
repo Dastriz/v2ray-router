@@ -315,6 +315,37 @@ curl.exe -s https://api.ipify.org                                # прямой 
 curl.exe -s https://chatgpt.com/cdn-cgi/trace | findstr "^ip="   # выход через VPN
 ```
 
+## Cloudflare WARP на ПК вместе с роутерным VPN
+
+WARP на ПК и роутерный Xray работают одновременно: обычный трафик идёт через
+WARP, а домены из `router/domains.txt` — через роутер (Xray → VLESS-сервер).
+
+Как устроено:
+- `warp-exclude.ps1` выключает trusted-сети (иначе WARP отключается на
+  Ethernet/Wi-Fi) и добавляет в WARP split-tunnel **Exclude** каждый домен
+  из `router/domains.txt` в виде `host` и `*.host` — эти адреса не попадают
+  в туннель WARP и уходят на роутер, где Xray ловит их по SNI.
+- На роутере `gen-config.sh` использует `routeOnly: true`: SNI применяется
+  только к маршрутизации, адрес назначения не подменяется. Поэтому SNI
+  WARP-эндпоинта (`consumer-masque.cloudflareclient.com`, которого нет в
+  DNS) не роняет соединение — WARP-трафик не входит в списки и идёт direct.
+- Провайдер режет UDP 443/500 к Cloudflare WARP, поэтому WARP переведён на
+  MASQUE HTTP/2 (`h2-only`, TCP 443) с эндпоинтом `162.159.198.2:443`.
+
+```powershell
+# из папки v2ray-router, один раз и после правки domains.txt
+.\warp-exclude.ps1 -Clear -Connect
+
+# проверка
+& 'C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe' status   # Connected, Network: healthy
+curl.exe -s https://api.ipify.org                                     # IP Cloudflare WARP
+curl.exe -s https://chatgpt.com/cdn-cgi/trace | findstr "^(ip|loc)="  # ip=144.31.195.127, loc=DE (роутерный VPN)
+curl.exe -s -o NUL -w "%{http_code}" https://ya.ru/                   # 302, напрямую
+```
+
+Список в WARP нужно пересинхронизировать (`warp-exclude.ps1 -Clear -Connect`)
+после добавления/удаления доменов в `domains.txt`.
+
 ## Ограничения
 
 - Проксируется TCP 80/443 из `br0` через userspace Xray; UDP 443 (QUIC)
@@ -329,10 +360,9 @@ curl.exe -s https://chatgpt.com/cdn-cgi/trace | findstr "^ip="   # выход ч
   Xray передаёт домен в VLESS-сервер (destOverride), т.е. резолв на стороне
   выхода.
 - `br2` (172.16.1.0/24) не заворачивается в VPN.
-- Сторонние VPN-клиенты на ПК (например, Cloudflare WARP) забирают трафик
-  в обход роутера — при них сайты из списка идут не через Xray. WARP
-  отключается на доверенных сетях: `warp-cli trusted ethernet enable`
-  и `warp-cli trusted wifi enable`.
+- WARP split-tunnel Exclude на ПК синхронизируется с `domains.txt` вручную
+  (`warp-exclude.ps1 -Clear -Connect`). Если домен добавлен в `domains.txt`,
+  но не исключён в WARP, WARP уведёт его в свой туннель мимо роутера.
 - Сработавший kill switch — это осознанный разрыв: сайты из VPN-списка
   недоступны, пока основной Xray не поднимется (обычно ≤ 1 минуты, цикл
   cron). Такова цена отсутствия утечки; выключается

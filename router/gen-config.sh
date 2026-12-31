@@ -5,8 +5,9 @@
 # outbound.json   — один объект outbound'а proxy (VLESS/REALITY/xhttp и т.п.).
 #
 # LAN-трафик заворачивается в xray через iptables REDIRECT (nat PREROUTING) на :12345.
-# Xray смотрит SNI (destOverride + routeOnly=false) и пускает домены из списка
-# в proxy, остальное — direct.
+# Xray смотрит SNI (destOverride + routeOnly=true): домен используется только для
+# маршрутизации, адрес назначения не подменяется. Домены из списка -> proxy,
+# остальное -> direct (включая WARP-эндпоинты Cloudflare: их SNI и IP в списке нет).
 #
 # config.killswitch.json — резервный конфиг без VPN: домены из списка уходят
 # в block (доступ к ним рвётся, прямого выхода нет), остальное — direct.
@@ -34,7 +35,9 @@ domains_awk() {
       if (n++) printf ",\n"
       printf "          \"%s\"", entry
     }
-    END { if (n) printf "\n" }
+    END {
+      if (n) printf "\n"
+    }
   ' "$LIST"
 }
 
@@ -59,7 +62,7 @@ build_normal() {
       "sniffing": {
         "enabled": true,
         "destOverride": ["http", "tls", "quic"],
-        "routeOnly": false
+        "routeOnly": true
       }
     },
     {
@@ -97,6 +100,8 @@ EOF_HEAD
         "inboundTag": ["socks-local"],
         "outboundTag": "proxy"
       },
+
+
       {
         "type": "field",
         "inboundTag": ["transparent"],
@@ -150,7 +155,7 @@ build_killswitch() {
       "sniffing": {
         "enabled": true,
         "destOverride": ["http", "tls", "quic"],
-        "routeOnly": false
+        "routeOnly": true
       }
     }
   ],
