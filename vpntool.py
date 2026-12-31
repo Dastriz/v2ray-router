@@ -63,6 +63,7 @@ R_OUTBOUND = f"{R_DIR}/outbound.json"
 R_CONFIG = f"{R_DIR}/config.json"
 R_APPLY = f"{R_DIR}/apply.sh"
 R_INIT = "/opt/etc/init.d/S24xray"
+R_KILLSWITCH = f"{R_DIR}/killswitch.sh"
 R_CURL = "/opt/bin/curl"
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -619,6 +620,10 @@ def cmd_status(args: argparse.Namespace, router: Router) -> int:
     if rc != 0:
         print(test_out)
 
+    rc_ks, ks_out = router.run(f"exec {R_KILLSWITCH} status")
+    ks_state = ks_out.strip().splitlines()[-1].strip() if ks_out.strip() else "off"
+    print(f"kill switch: {ks_state}")
+
     try:
         text = fetch_domains(router)
         entries = active_domains(text)
@@ -753,6 +758,22 @@ def cmd_reload(args: argparse.Namespace, router: Router) -> int:
     return 0
 
 
+def cmd_killswitch(args: argparse.Namespace, router: Router) -> int:
+    if args.ks_cmd == "status":
+        rc, out = router.run(f"exec {R_KILLSWITCH} status")
+        state = out.strip().splitlines()[-1].strip() if out.strip() else "?"
+        if rc != 0:
+            raise ToolError(f"не удалось узнать состояние kill switch:\n{out}")
+        print(f"kill switch: {state}")
+        if state == "on":
+            print("при падении Xray правила REDIRECT остаются, сайты из VPN-списка не идут напрямую")
+        else:
+            print("при падении Xray правила снимаются, LAN уходит напрямую")
+        return 0
+    print(router.must(f"exec {R_KILLSWITCH} {args.ks_cmd}"))
+    return 0
+
+
 def cmd_sync(args: argparse.Namespace, router: Router) -> int:
     text = fetch_domains(router)
     save_local("domains.txt", text)
@@ -835,6 +856,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("reload", parents=[common], help="пересобрать конфиг и перезапустить xray")
     sp.set_defaults(func=cmd_reload)
+
+    spk = sub.add_parser("killswitch", help="kill switch при падении Xray (on/off/status)")
+    ksub = spk.add_subparsers(dest="ks_cmd", required=True)
+    for name, hlp in (("on", "оставлять REDIRECT при падении Xray (нет утечки)"),
+                      ("off", "снимать REDIRECT при падении Xray (LAN без интернета не остаётся)"),
+                      ("status", "показать состояние")):
+        kp = ksub.add_parser(name, parents=[common], help=hlp)
+        kp.set_defaults(func=cmd_killswitch)
 
     sp = sub.add_parser("sync", parents=[common], help="стянуть domains.txt и outbound.json с роутера в router/")
     sp.set_defaults(func=cmd_sync)

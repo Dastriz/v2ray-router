@@ -26,7 +26,7 @@ fi
 
 mkdir -p "$DIR" /opt/etc/init.d /opt/etc/ndm/netfilter.d /opt/etc/cron.1min /opt/var/log /opt/var/run
 
-for f in gen-config.sh apply.sh redirect-rules.sh watchdog.sh xray-ai; do
+for f in gen-config.sh apply.sh redirect-rules.sh watchdog.sh xray-ai killswitch.sh; do
   cp "$SRC/$f" "$DIR/$f"
   chmod +x "$DIR/$f"
 done
@@ -46,6 +46,10 @@ fi
 if [ ! -f "$DIR/domains.txt" ]; then
   cp "$SRC/domains.txt" "$DIR/domains.txt"
   echo "install: создан $DIR/domains.txt"
+fi
+if [ ! -f "$DIR/killswitch" ]; then
+  printf 'on\n' > "$DIR/killswitch"
+  echo "install: kill switch включён ($DIR/killswitch)"
 fi
 
 "$DIR/gen-config.sh"

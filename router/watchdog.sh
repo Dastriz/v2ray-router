@@ -7,6 +7,12 @@ PIDFILE=/opt/var/run/xray.pid
 INIT=/opt/etc/init.d/S24xray
 RULES=/opt/etc/xray/redirect-rules.sh
 LOGFILE=/opt/var/log/xray.log
+KILLSWITCH=/opt/etc/xray/killswitch
+
+killswitch_on() {
+  [ -f "$KILLSWITCH" ] || return 1
+  grep -qi '^[[:space:]]*on[[:space:]]*$' "$KILLSWITCH"
+}
 
 # Ротация лога xray: flash на Keenetic маленький (98 МБ), access-log
 # пишет ~0.6 МБ/час. При превышении 2 МБ оставляем хвост 200 КБ и
@@ -32,5 +38,13 @@ if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
   exit 0
 fi
 
-[ -x "$RULES" ] && "$RULES" down >/dev/null 2>&1
+# Xray поднять не удалось.
+# Kill switch включён: оставляем/возвращаем REDIRECT — трафик на 80/443
+# уходит в мёртвый порт и рвётся, сайты из VPN-списка не утекают напрямую.
+# Выключен: снимаем правила, чтобы LAN не осталась без интернета.
+if killswitch_on; then
+  [ -x "$RULES" ] && "$RULES" up >/dev/null 2>&1
+else
+  [ -x "$RULES" ] && "$RULES" down >/dev/null 2>&1
+fi
 exit 0

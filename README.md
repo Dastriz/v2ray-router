@@ -32,7 +32,8 @@
      NDM-хук `/opt/etc/ndm/netfilter.d/120-xray-redirect.sh` и cron
      `/opt/etc/cron.1min/xray-watchdog.sh`;
    - создаст `/opt/etc/xray/outbound.json` из шаблона `outbound.example.json`
-     (если файла ещё нет) и `domains.txt`;
+     (если файла ещё нет), `domains.txt` и включит kill switch
+     (`/opt/etc/xray/killswitch` = `on`);
    - соберёт `config.json`, проверит его через `xray run -test` и запустит Xray.
 
 3. Задайте свой VPN-ключ:
@@ -83,11 +84,16 @@ sh /opt/etc/xray/uninstall.sh --keep-package
 - `nfqws2` живёт в `mangle` и не тронут.
 - Перезагрузка: `S24xray` в `/opt/etc/init.d` поднимается при старте Entware;
   хук `120-xray-redirect.sh` возвращает `nat`-правило после пересборки таблиц
-  NDM; cron-сторож раз в минуту перезапускает Xray, а если не вышло — снимает
-  REDIRECT, чтобы LAN не осталась без HTTPS. Он же подрезает
-  `/opt/var/log/xray.log` при размере > 2 МБ (хвост 200 КБ), чтобы access-log
-  не съел flash. `restart` в `S24xray` `nat`-правила не снимает — окна без
-  REDIRECT при смене списка/ключа нет.
+  NDM; cron-сторож раз в минуту перезапускает Xray. Если поднять не вышло,
+  поведение зависит от kill switch:
+  - **kill switch вкл** (`/opt/etc/xray/killswitch` = `on`, по умолчанию):
+    правила REDIRECT остаются на месте. Трафик сайтов из VPN-списка уходит
+    в мёртвый порт и рвётся, а не идёт напрямую с российского IP — утечки нет;
+  - **kill switch выкл**: сторож снимает REDIRECT, чтобы LAN не осталась
+    без интернета, но сайты из списка в это время доступны напрямую.
+  Он же подрезает `/opt/var/log/xray.log` при размере > 2 МБ (хвост 200 КБ),
+  чтобы access-log не съел flash. `restart` в `S24xray` `nat`-правила не
+  снимает — окна без REDIRECT при смене списка/ключа нет.
 
 ## Файлы на роутере
 
@@ -102,6 +108,8 @@ sh /opt/etc/xray/uninstall.sh --keep-package
 | `/opt/etc/xray/redirect-rules.sh` | `nat`-цепочка `XRAY_REDIRECT` и защита порта `12345` |
 | `/opt/etc/xray/xray-ai` | управление списком на роутере: `list / add / del / reload` |
 | `/opt/etc/xray/watchdog.sh` | сторож + ротация лога |
+| `/opt/etc/xray/killswitch.sh` | kill switch: `on / off / status` |
+| `/opt/etc/xray/killswitch` | флаг состояния kill switch (`on` / `off`) |
 | `/opt/etc/init.d/S24xray` | init-скрипт: `start/stop/restart/status` |
 | `/opt/etc/ndm/netfilter.d/120-xray-redirect.sh` | NDM-хук для таблицы `nat` |
 | `/opt/etc/cron.1min/xray-watchdog.sh` | cron раз в минуту |
@@ -117,7 +125,10 @@ Python внутри, установка не нужна).
 - **Обзор**
   - карточка «Роутер»: IP, SSH-порт, пароль root, кнопка подключения/обновления;
   - плитки состояния: Xray (работает/остановлен), перехват LAN (правило nat),
-    конфиг (`xray -test`), число сайтов в VPN;
+    конфиг (`xray -test`), число сайтов в VPN, kill switch (вкл/выкл);
+  - в сайдбаре — переключатель **«⛔ Kill switch: вкл / ○ Kill switch: выкл»**:
+    включает/выключает защиту от утечки при падении Xray (с подтверждением при
+    выключении);
   - «VPN-ключ сейчас» — протокол, сервер, транспорт, SNI;
   - «Выход в интернет через VPN» — проверка `cdn-cgi/trace` (IP, страна,
     узел, HTTP/TLS), кнопки «Проверить выход» и «Перезапустить Xray».
@@ -190,6 +201,9 @@ python vpntool.py del example.com        # удалить
 python vpntool.py import sites.txt       # добавить из файла (по одному в строке)
 python vpntool.py export sites.txt       # сохранить список в файл
 python vpntool.py reload                 # пересобрать конфиг и перезапустить xray
+python vpntool.py killswitch status      # состояние kill switch
+python vpntool.py killswitch on          # при падении Xray не пускать сайты напрямую
+python vpntool.py killswitch off         # при падении Xray снимать REDIRECT (LAN без интернета не остаётся)
 python vpntool.py sync                   # стянуть domains.txt и outbound.json с роутера в router/
 ```
 

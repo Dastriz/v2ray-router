@@ -328,6 +328,7 @@ class App:
         self.outbound: dict | None = None
         self.domains_text: str = ""
         self.censor = bool(self.settings.get("censor", True))
+        self.killswitch = False
         self._log_entries: list[tuple[str, str, str]] = []
         self._egress_data: dict | None = None
         self._form_entries: dict[str, tk.Entry] = {}
@@ -374,6 +375,52 @@ class App:
 
     def _censor_button_text(self) -> str:
         return "🙈  Цензура: вкл" if self.censor else "👁  Цензура: выкл"
+
+    def _killswitch_button_text(self) -> str:
+        return "⛔  Kill switch: вкл" if self.killswitch else "○  Kill switch: выкл"
+
+    def _render_killswitch(self):
+        if hasattr(self, "btn_killswitch"):
+            self.btn_killswitch.configure(text=self._killswitch_button_text())
+        if hasattr(self, "ov_ks"):
+            if self.killswitch:
+                self.ov_ks.configure(text="Вкл", fg=GREEN)
+                self.ov_ks_sub.configure(text="при падении Xray — без утечки")
+            else:
+                self.ov_ks.configure(text="Выкл", fg=MUTED)
+                self.ov_ks_sub.configure(text="при падении Xray — LAN напрямую")
+
+    def toggle_killswitch(self):
+        if self.busy:
+            return
+        if not self.connected:
+            messagebox.showinfo("Kill switch", "Сначала подключитесь к роутеру.",
+                                parent=self.root)
+            return
+        new_state = not self.killswitch
+        if not new_state and not messagebox.askyesno(
+                "Kill switch",
+                "Выключить kill switch?\n"
+                "При падении Xray перехват будет снят и LAN уйдёт в интернет напрямую.",
+                parent=self.root):
+            return
+        try:
+            r = self.make_router()
+        except Exception as exc:
+            messagebox.showerror("Kill switch", str(exc), parent=self.root)
+            return
+        action = "on" if new_state else "off"
+
+        def work():
+            return r.must(f"exec {vpntool.R_KILLSWITCH} {action}")
+
+        def on_ok(res):
+            self.killswitch = new_state
+            self._render_killswitch()
+            self.log(f"Kill switch: {'включён' if new_state else 'выключен'}", "ok")
+            self.set_status(res or f"Kill switch: {'вкл' if new_state else 'выкл'}")
+
+        self.run_async("Kill switch", work, on_ok)
 
     def mask(self, text) -> str:
         return censor_text(text) if self.censor else str(text)
@@ -461,8 +508,8 @@ class App:
             except tk.TclError:
                 pass
         for name in ("ov_xray", "ov_xray_sub", "ov_nat", "ov_nat_sub", "ov_cfg",
-                     "ov_cfg_sub", "ov_domains", "ov_domains_sub", "ov_key",
-                     "ov_egress", "vpn_summary"):
+                     "ov_cfg_sub", "ov_domains", "ov_domains_sub", "ov_ks",
+                     "ov_ks_sub", "ov_key", "ov_egress", "vpn_summary"):
             w = getattr(self, name, None)
             if w is not None:
                 try:
@@ -658,6 +705,13 @@ class App:
 
         tk.Frame(self.sidebar, bg=SIDEBAR_BG).pack(fill="both", expand=True)
 
+        self.btn_killswitch = tk.Button(
+            self.sidebar, text=self._killswitch_button_text(), anchor="w", bg=SIDEBAR_BG,
+            fg=SIDEBAR_TEXT, activebackground=SIDEBAR_HOVER, activeforeground=SIDEBAR_ACTIVE_FG,
+            relief="flat", bd=0, highlightthickness=0, font=(FONT, 9),
+            padx=20, pady=9, cursor="hand2", command=self.toggle_killswitch,
+        )
+        self.btn_killswitch.pack(fill="x", padx=10)
         self.btn_censor = tk.Button(
             self.sidebar, text=self._censor_button_text(), anchor="w", bg=SIDEBAR_BG,
             fg=SIDEBAR_TEXT, activebackground=SIDEBAR_HOVER, activeforeground=SIDEBAR_ACTIVE_FG,
@@ -839,12 +893,13 @@ class App:
         # плитки состояния
         cards = tk.Frame(wrap, bg=BG)
         cards.pack(fill="x", pady=(0, 14))
-        for i in range(4):
+        for i in range(5):
             cards.grid_columnconfigure(i, weight=1, uniform="stat")
 
-        def stat_card(parent, col_idx, title):
+        def stat_card(parent, col_idx, title, total=5):
             outer = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
-            outer.grid(row=0, column=col_idx, sticky="ew", padx=(0, 10) if col_idx < 3 else 0)
+            outer.grid(row=0, column=col_idx, sticky="ew",
+                       padx=(0, 10) if col_idx < total - 1 else 0)
             inner = tk.Frame(outer, bg=CARD)
             inner.pack(fill="both", expand=True, padx=14, pady=12)
             tk.Label(inner, text=title, bg=CARD, fg=MUTED, font=(FONT, 8)).pack(anchor="w")
@@ -858,6 +913,8 @@ class App:
         self.ov_nat, self.ov_nat_sub = stat_card(cards, 1, "ПЕРЕХВАТ LAN")
         self.ov_cfg, self.ov_cfg_sub = stat_card(cards, 2, "КОНФИГ")
         self.ov_domains, self.ov_domains_sub = stat_card(cards, 3, "САЙТОВ В VPN")
+        self.ov_ks, self.ov_ks_sub = stat_card(cards, 4, "KILL SWITCH")
+        self._render_killswitch()
 
         # две большие карточки
         duo = tk.Frame(wrap, bg=BG)
@@ -1876,6 +1933,9 @@ class App:
             self.ov_domains.configure(text=str(nd), fg=TEXT)
             self.ov_domains_sub.configure(text="идут через VPN")
 
+        self.killswitch = bool(st.get("ks_on"))
+        self._render_killswitch()
+
         if ob is not None:
             self.update_overview_key(ob)
         if st.get("vpn_error"):
@@ -1893,6 +1953,8 @@ class App:
         st["nat_ok"] = any("XRAY_REDIRECT" in l for l in rules.splitlines())
         rc, _tst = r.run(f"exec /opt/sbin/xray run -test -c {vpntool.R_CONFIG}")
         st["cfg_ok"] = rc == 0
+        rc_ks, ks_out = r.run(f"exec {vpntool.R_KILLSWITCH} status")
+        st["ks_on"] = rc_ks == 0 and ks_out.strip().splitlines()[-1:] == ["on"]
         try:
             st["domains"] = len(vpntool.active_domains(vpntool.fetch_domains(r)))
         except vpntool.ToolError:
