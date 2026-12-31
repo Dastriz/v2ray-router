@@ -25,9 +25,13 @@ stop_fallback() {
 
 case "$1" in
   on)
+    # обновить резервный конфиг под текущий список доменов; без свежего
+    # killswitch-конфига включать защиту нельзя — новые домены утекут direct
+    if [ -x "$GEN" ] && ! "$GEN" >/dev/null 2>&1; then
+      echo "killswitch: не удалось пересобрать конфиг, kill switch не включён" >&2
+      exit 1
+    fi
     printf 'on\n' > "$FLAG" || { echo "killswitch: не удалось записать $FLAG" >&2; exit 1; }
-    # обновить резервный конфиг под текущий список доменов
-    [ -x "$GEN" ] && "$GEN" >/dev/null 2>&1 || true
     [ -x "$RULES" ] && "$RULES" up
     echo "killswitch: on"
     ;;

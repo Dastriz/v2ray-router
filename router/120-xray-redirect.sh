@@ -3,7 +3,10 @@
 # Таблица берётся из переменной $table (как у хука nfqws2).
 PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-[ "$table" = "nat" ] || exit 0
+case "$table" in
+  nat|filter) ;;
+  *) exit 0 ;;
+esac
 
 PIDFILE=/opt/var/run/xray.pid
 FALLBACK_PID=/opt/var/run/xray-ks.pid

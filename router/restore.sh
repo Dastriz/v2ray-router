@@ -40,12 +40,26 @@ case "$1" in
     ;;
 esac
 
-# ждём, пока не закончится чужой apply (до 15 с)
+# берём тот же lock, что apply/update; чужую живую операцию ждём до 15 с
+mkdir -p /opt/var/run
 i=0
-while [ -d "$LOCK" ] && [ $i -lt 15 ]; do
+while ! mkdir "$LOCK" 2>/dev/null; do
+  owner=$(cat "$LOCK/pid" 2>/dev/null)
+  if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
+    rm -rf "$LOCK"
+    continue
+  fi
+  if [ $i -ge 15 ]; then
+    echo "restore: не дождались освобождения lock (pid ${owner:-?})" >&2
+    exit 1
+  fi
   sleep 1
   i=$((i + 1))
 done
+echo $$ > "$LOCK/pid"
+cleanup() { rm -rf "$LOCK"; }
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 
 [ -f "$src/domains.txt" ] && cp "$src/domains.txt" "$DIR/domains.txt"
 [ -f "$src/outbound.json" ] && cp "$src/outbound.json" "$DIR/outbound.json"

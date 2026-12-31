@@ -40,10 +40,18 @@ if ! mkdir "$LOCK" 2>/dev/null; then
 fi
 echo $$ > "$LOCK/pid"
 
+SUCCESS=0
+ROLLED_BACK=0
 cleanup() {
+  rc=$?
+  # любой выход без успеха (ошибка или SIGINT/SIGTERM) откатывает скрипты
+  if [ "$SUCCESS" != 1 ] && [ "$ROLLED_BACK" != 1 ] && [ -d "$BD" ]; then
+    rollback_scripts
+  fi
   rm -rf "$LOCK"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 
 # бэкап текущих скриптов
 mkdir -p "$BD"
@@ -66,6 +74,7 @@ rollback_scripts() {
   [ -f "$DIR/watchdog.sh" ] && put "$DIR/watchdog.sh" "$CRON"
   "$DIR/gen-config.sh" >/dev/null 2>&1 || true
   "$INIT" restart >/dev/null 2>&1 || true
+  ROLLED_BACK=1
   echo "update: откат скриптов из $BD" >&2
 }
 
@@ -114,5 +123,6 @@ cp "$DIR/config.json" "$GOOD/config.json" 2>/dev/null || true
 cp "$DIR/config.killswitch.json" "$GOOD/config.killswitch.json" 2>/dev/null || true
 date +%Y-%m-%dT%H:%M:%S > "$GOOD/stamp"
 
+SUCCESS=1
 echo "update: скрипты установлены (бэкап $BD)"
 exit 0

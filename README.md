@@ -336,28 +336,34 @@ WARP-эндпоинт (162.159.198.2:443, SNI consumer-masque.cloudflareclient.c
 ```
 
 Как устроено:
-- `warp-exclude.ps1` выключает trusted-сети (иначе WARP отключается на
-  Ethernet/Wi-Fi), включает MASQUE HTTP/2 и добавляет в WARP split-tunnel
-  **Exclude** каждый домен из `router/domains.txt` в виде `host` и `*.host` —
-  эти адреса не попадают в туннель WARP и уходят на роутер, где Xray ловит
-  их по SNI. WARP-клиент ставится только на ПК, на роутере его нет.
+- `warp-exclude.ps1` переводит клиент в режим Warp (`warp-cli mode warp`),
+  выключает trusted-сети (иначе WARP отключается на Ethernet/Wi-Fi),
+  включает MASQUE HTTP/2, фиксирует эндпоинт и добавляет в WARP split-tunnel
+  **Exclude** каждый домен из `router/domains.txt` в виде `host` и `*.host`
+  (для `full:` — только сам хост; `keyword:`/`regexp:` не поддерживаются,
+  скрипт остановится с ошибкой) — эти адреса не попадают в туннель WARP и
+  уходят на роутер, где Xray ловит их по SNI. WARP-клиент ставится только
+  на ПК, на роутере его нет.
 - На роутере `gen-config.sh` использует `routeOnly: true`: SNI применяется
-  только к маршрутизации, адрес назначения не подменяется. Поэтому SNI
-  WARP-эндпоинта (`consumer-masque.cloudflareclient.com`, которого нет в
-  DNS) не роняет соединение — WARP-трафик не входит в списки и идёт direct.
-- Из правил прокси убраны IP WARP и `cloudflareclient.com`, из inbound'ов
-  убран `warp-udp`: иначе WARP-эндпоинт уходил в VLESS-выход и получал
-  TLS EOF.
-- Провайдер режет UDP 443/500 к Cloudflare WARP, поэтому WARP переведён на
-  MASQUE HTTP/2 (`h2-only`, TCP 443) с эндпоинтом `162.159.198.2:443`.
+  только к маршрутизации, адрес назначения не подменяется. WARP-эндпоинт
+  не входит в списки и идёт direct с исходным адресом `162.159.198.2:443`.
+  Через VLESS-выход WARP-эндпоинт не пускаем — там TLS-сессия не поднимается.
+- Из inbound'ов убран `warp-udp`.
+- Провайдер режет UDP 443/500/1701 к Cloudflare WARP, поэтому WARP переведён
+  на MASQUE HTTP/2 (`h2-only`, TCP 443) с эндпоинтом `162.159.198.2:443`.
 
 Почему не работало раньше:
-- WARP подключался по UDP 443/500 — провайдер дропал пакеты, `AllChecksTimedOut`.
+- Клиент стоял в режиме WarpProxy: в логе `dns_mode=No DNS tunnel_mode=No Tunnel
+  forward_proxy=enabled`, туннель и DNS не поднимались, connect бесконечно
+  падал с `AllChecksTimedOut`. Цикл переподключений шёл каждые ~13 с.
+- WARP подключался по UDP 443/500/1701 — провайдер дропал пакеты, `AllChecksTimedOut`.
 - При `routeOnly:false` Xray подменял адрес назначения на SNI
   `consumer-masque-proxy.cloudflareclient.com`; такого домена нет в DNS,
   соединение обрывалось с `TLS handshake failed unexpected EOF`.
-- Когда WARP-IP и `cloudflareclient.com` шли через прокси, VLESS-выход тоже
-  получал TLS EOF от этого SNI, поэтому эндпоинт WARP должен идти direct.
+- Прямой путь до `162.159.198.2:443` периодически деградирует у провайдера
+  (в логе WARP бывает `Network: unstable` и потери), но соединение поднимается
+  и работает; через VLESS-выход WARP не поднимается (`Failed to perform happy
+  eyeballs`).
 
 Что нужно после правок:
 - `domains.txt` изменён — запустить `.\warp-exclude.ps1 -Clear -Connect`

@@ -100,8 +100,6 @@ EOF_HEAD
         "inboundTag": ["socks-local"],
         "outboundTag": "proxy"
       },
-
-
       {
         "type": "field",
         "inboundTag": ["transparent"],

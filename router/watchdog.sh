@@ -36,6 +36,32 @@ pid_alive() {
   kill -0 "$p" 2>/dev/null
 }
 
+# NDM пересобирает таблицы iptables (в т.ч. filter) и может снести наши правила
+# без вызова nat-хука. Проверяем весь набор: REDIRECT в nat, защита порта 12345
+# от прямого доступа из LAN, блокировка IPv6-обхода (Teredo/6in4).
+rules_ok() {
+  iptables -w -t nat -C PREROUTING -i br0 -j XRAY_REDIRECT 2>/dev/null || return 1
+  iptables -w -t nat -C XRAY_REDIRECT -p tcp -m multiport --dports 80,443 \
+    -j REDIRECT --to-ports 12345 2>/dev/null || return 1
+  iptables -w -t nat -C XRAY_REDIRECT -p udp --dport 443 \
+    -j REDIRECT --to-ports 12345 2>/dev/null || return 1
+  iptables -w -C INPUT -i br0 -p tcp --dport 12345 \
+    -m conntrack ! --ctstate DNAT -j DROP 2>/dev/null || return 1
+  iptables -w -C FORWARD -i br0 -p udp --dport 3544 -j DROP 2>/dev/null || return 1
+  iptables -w -C FORWARD -i br0 -p 41 -j DROP 2>/dev/null || return 1
+  return 0
+}
+
+ensure_rules() {
+  if ! rules_ok; then
+    if [ -x "$RULES" ] && "$RULES" up >/dev/null 2>&1; then
+      echo "$(date '+%Y-%m-%d %H:%M:%S') watchdog: правила iptables восстановлены (nat/filter)" >> "$RECOVERY_LOG"
+    else
+      echo "$(date '+%Y-%m-%d %H:%M:%S') watchdog: НЕ удалось восстановить правила iptables" >> "$RECOVERY_LOG"
+    fi
+  fi
+}
+
 stop_fallback() {
   p=$(cat "$FALLBACK_PID" 2>/dev/null)
   case "$p" in
@@ -94,6 +120,7 @@ if pid_alive "$PIDFILE"; then
   if pid_alive "$FALLBACK_PID"; then
     stop_fallback
   fi
+  ensure_rules
   exit 0
 fi
 

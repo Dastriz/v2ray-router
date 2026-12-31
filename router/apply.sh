@@ -43,11 +43,14 @@ if ! mkdir "$LOCK" 2>/dev/null; then
 fi
 echo $$ > "$LOCK/pid"
 
+INTERRUPTED=0
 cleanup() {
-  rm -f "$PENDING"
+  # при обрыве по сигналу pending остаётся — watchdog откатит цель из бэкапа
+  [ "$INTERRUPTED" = 1 ] || rm -f "$PENDING"
   rm -rf "$LOCK"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'INTERRUPTED=1; exit 1' INT TERM
 
 ts=$(date +%Y%m%d-%H%M%S)
 bd="$BACK/$ts"

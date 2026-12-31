@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Настраивает Cloudflare WARP на ПК так, чтобы он не конфликтовал с роутерным VPN.
 
@@ -10,9 +10,10 @@
   на роутер, где Xray отправляет их в VPN. Всё остальное ПК гонит через WARP.
 
   Скрипт:
+    - переводит клиент в режим Warp (WarpProxy туннель не поднимает);
     - снимает "доверенные сети" (иначе WARP отключается на Ethernet/Wi-Fi);
     - синхронизирует excluded hosts с router/domains.txt (host + *.host);
-    - с -Connect поднимает WARP.
+    - с -Connect поднимает WARP и ждёт статус Connected.
 
 .PARAMETER DomainsFile
   Файл со списком доменов (по умолчанию router\domains.txt рядом со скриптом).
@@ -28,13 +29,22 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$DomainsFile = (Join-Path $PSScriptRoot 'router\domains.txt'),
+    [string]$DomainsFile = '',
     [string]$WarpCli = 'C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe',
     [switch]$Clear,
     [switch]$Connect
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Windows PowerShell 5.1 при -File не заполняет $PSScriptRoot в значениях по
+# умолчанию param(), поэтому путь к domains.txt определяем здесь.
+if (-not $DomainsFile) {
+    $base = $PSScriptRoot
+    if (-not $base) { $base = Split-Path -Parent $MyInvocation.MyCommand.Path }
+    if (-not $base) { $base = (Get-Location).Path }
+    $DomainsFile = Join-Path $base 'router\domains.txt'
+}
 
 if (-not (Test-Path -LiteralPath $WarpCli)) {
     $cmd = Get-Command warp-cli.exe -ErrorAction SilentlyContinue
@@ -47,12 +57,25 @@ if (-not (Test-Path -LiteralPath $DomainsFile)) {
 
 function Invoke-Warp {
     param([Parameter(ValueFromRemainingArguments = $true)][string[]]$ArgsList)
-    $out = & $WarpCli @ArgsList 2>&1
-    return [pscustomobject]@{ Code = $LASTEXITCODE; Out = ($out -join "`n").Trim() }
+    # Windows PowerShell 5.1: при Stop любой stderr от native-команды
+    # становится terminating error, поэтому здесь глушим и читаем код выхода.
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & $WarpCli @ArgsList 2>&1
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $eap
+    }
+    $text = ($out | ForEach-Object {
+        if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ }
+    }) -join "`n"
+    return [pscustomobject]@{ Code = $code; Out = $text.Trim() }
 }
 
 function Get-ExcludedHosts {
     $r = Invoke-Warp tunnel host list
+    if ($r.Code -ne 0) { throw "tunnel host list: $($r.Out)" }
     $set = New-Object 'System.Collections.Generic.HashSet[string]'
     $inHosts = $false
     foreach ($line in ($r.Out -split "`r?`n")) {
@@ -67,47 +90,59 @@ function Get-ExcludedHosts {
     return ,$set
 }
 
-# 1. WARP не должен отключаться на проводной/wi-fi сети
+# 1. Обычный туннельный режим. В WarpProxy (mode proxy) туннель и DNS не
+# поднимаются: в логе dns_mode=No DNS tunnel_mode=No Tunnel forward_proxy=enabled,
+# а connect бесконечно падает с AllChecksTimedOut.
+$r = Invoke-Warp mode warp
+if ($r.Code -ne 0) { throw "mode warp: $($r.Out)" }
+
+# 1a. WARP не должен отключаться на проводной/wi-fi сети
 foreach ($net in 'ethernet', 'wifi') {
     $r = Invoke-Warp trusted $net disable
-    if ($r.Code -eq 0) { Write-Host "trusted ${net}: выключено (WARP работает на этой сети)" }
-    else { Write-Warning "trusted $net disable: $($r.Out)" }
+    if ($r.Code -ne 0) { throw "trusted $net disable: $($r.Out)" }
+    Write-Host "trusted ${net}: выключено (WARP работает на этой сети)"
 }
 
 # 1b. MASQUE over HTTP/2 (TCP 443): UDP к WARP провайдер режет.
 # Эндпоинт фиксирован — без него клиент уходит на UDP-порт 1701/500.
 $r = Invoke-Warp tunnel protocol set MASQUE
-if ($r.Code -ne 0) { Write-Warning "protocol MASQUE: $($r.Out)" }
+if ($r.Code -ne 0) { throw "protocol MASQUE: $($r.Out)" }
 $r = Invoke-Warp tunnel masque-options set h2-only
-if ($r.Code -ne 0) { Write-Warning "masque h2-only: $($r.Out)" }
+if ($r.Code -ne 0) { throw "masque h2-only: $($r.Out)" }
 $r = Invoke-Warp tunnel endpoint set '162.159.198.2:443'
-if ($r.Code -ne 0) { Write-Warning "endpoint set: $($r.Out)" }
+if ($r.Code -ne 0) { throw "endpoint set: $($r.Out)" }
 Write-Host 'WARP: MASQUE h2-only, endpoint 162.159.198.2:443'
 
-# 2. Читаем домены роутера
+# 2. Читаем домены роутера: domain -> host + *.host, full -> только host.
 $hosts = New-Object 'System.Collections.Generic.List[string]'
+$fullHosts = New-Object 'System.Collections.Generic.List[string]'
 foreach ($raw in (Get-Content -LiteralPath $DomainsFile -Encoding UTF8)) {
     $line = $raw.Trim()
     if (-not $line -or $line.StartsWith('#')) { continue }
     if ($line -match '^(keyword|regexp):') {
-        Write-Warning "пропущено (не выражается хостом): $line"
-        continue
+        # fail-closed: такие правила нельзя выразить в WARP Exclude — иначе
+        # домен уйдёт в туннель WARP мимо роутера
+        throw "не поддерживается в WARP Exclude: ${line} (уберите или добавьте точный домен)"
     }
-    $line = $line -replace '^(domain|full):', ''
+    $isFull = $line -match '^full:'
+    $line = ($line -replace '^(domain|full):', '').ToLowerInvariant()
     if ($line -match '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$') {
-        $d = $line.ToLowerInvariant()
-        if (-not $hosts.Contains($d)) { $hosts.Add($d) }
+        if ($isFull) {
+            if (-not $fullHosts.Contains($line)) { $fullHosts.Add($line) }
+        } else {
+            if (-not $hosts.Contains($line)) { $hosts.Add($line) }
+        }
     } else {
-        Write-Warning "пропущено (не похоже на домен): $line"
+        throw "не похоже на домен в ${DomainsFile}: ${line}"
     }
 }
-if ($hosts.Count -eq 0) { throw "в $DomainsFile нет доменов" }
+if ($hosts.Count -eq 0 -and $fullHosts.Count -eq 0) { throw "в $DomainsFile нет доменов" }
 
 $existing = Get-ExcludedHosts
 if ($Clear) {
     foreach ($h in @($existing)) {
         $r = Invoke-Warp tunnel host remove $h
-        if ($r.Code -ne 0) { Write-Warning "remove ${h}: $($r.Out)" }
+        if ($r.Code -ne 0) { throw "remove ${h}: $($r.Out)" }
     }
     $existing = Get-ExcludedHosts
 }
@@ -118,8 +153,11 @@ foreach ($d in $hosts) {
         if (-not $existing.Contains($h) -and -not $toAdd.Contains($h)) { $toAdd.Add($h) }
     }
 }
+foreach ($d in $fullHosts) {
+    if (-not $existing.Contains($d) -and -not $toAdd.Contains($d)) { $toAdd.Add($d) }
+}
 
-Write-Host "доменов в списке: $($hosts.Count), исключений добавить: $($toAdd.Count)"
+Write-Host "доменов в списке: $($hosts.Count + $fullHosts.Count), исключений добавить: $($toAdd.Count)"
 $added = 0
 $failed = 0
 foreach ($h in $toAdd) {
@@ -131,11 +169,33 @@ foreach ($h in $toAdd) {
     }
 }
 Write-Host "добавлено: $added, ошибок: $failed"
+if ($failed -gt 0) { throw "не добавлено исключений: $failed" }
 
 if ($Connect) {
     $r = Invoke-Warp connect
-    if ($r.Code -eq 0) { Write-Host 'WARP: connect отправлен' }
-    else { Write-Warning "connect: $($r.Out)" }
+    if ($r.Code -eq 0) {
+        # connect асинхронный, а после смены настроек бывает несколько попыток
+        # подряд (TLS-алерт/обрыв на ребре) — ждём, пока демон реально поднимет туннель.
+        $deadline = (Get-Date).AddSeconds(45)
+        do {
+            Start-Sleep -Milliseconds 500
+            $st = Invoke-Warp status
+        } while ((Get-Date) -lt $deadline -and $st.Out -notmatch 'Status update: Connected')
+        if ($st.Out -match 'Status update: Connected') { Write-Host 'WARP: connected' }
+        else {
+            # вторая попытка, если первая застряла в Unable
+            $r2 = Invoke-Warp connect
+            if ($r2.Code -ne 0) { throw "connect (повтор): $($r2.Out)" }
+            $deadline = (Get-Date).AddSeconds(20)
+            do {
+                Start-Sleep -Milliseconds 500
+                $st = Invoke-Warp status
+            } while ((Get-Date) -lt $deadline -and $st.Out -notmatch 'Status update: Connected')
+            if ($st.Out -match 'Status update: Connected') { Write-Host 'WARP: connected' }
+            else { throw "connect: статус не Connected: $($st.Out)" }
+        }
+    }
+    else { throw "connect: $($r.Out)" }
 }
 
 $status = Invoke-Warp status
