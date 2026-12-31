@@ -17,6 +17,9 @@ PIDFILE=/opt/var/run/xray.pid
 FALLBACK_PID=/opt/var/run/xray-ks.pid
 APPLY_PENDING=/opt/var/run/xray-apply.pending
 APPLY_LOCK=/opt/var/run/xray-apply.lock
+UPDATE_PENDING=/opt/var/run/xray-update.pending
+HOOK=/opt/etc/ndm/netfilter.d/120-xray-redirect.sh
+CRON=/opt/etc/cron.1min/xray-watchdog.sh
 BIN=/opt/sbin/xray
 FALLBACK_CONF=$DIR/config.killswitch.json
 INIT=/opt/etc/init.d/S24xray
@@ -97,14 +100,57 @@ if [ -f "$APPLY_PENDING" ]; then
       "$DIR/outbound.json"|"$DIR/domains.txt") ;;
       *) target="" ;;
     esac
+    rolled=0
     if [ -n "$target" ] && [ -n "$backup" ] && [ -f "$backup/$(basename "$target")" ]; then
-      cp "$backup/$(basename "$target")" "$target"
-      "$DIR/gen-config.sh" >/dev/null 2>&1 || true
-      "$INIT" restart >/dev/null 2>&1 || true
-      echo "$(date '+%Y-%m-%d %H:%M:%S') watchdog: оборванный apply откатан ($target из $backup)" >> "$RECOVERY_LOG"
+      if cp "$backup/$(basename "$target")" "$target" \
+         && "$DIR/gen-config.sh" >/dev/null 2>&1 \
+         && "$INIT" restart >/dev/null 2>&1 \
+         && pid_alive "$PIDFILE"; then
+        rolled=1
+        echo "$(date '+%Y-%m-%d %H:%M:%S') watchdog: оборванный apply откатан ($target из $backup)" >> "$RECOVERY_LOG"
+      fi
     fi
-    rm -f "$APPLY_PENDING"
     rm -rf "$APPLY_LOCK"
+    if [ "$rolled" = 1 ]; then
+      rm -f "$APPLY_PENDING"
+    else
+      echo "$(date '+%Y-%m-%d %H:%M:%S') watchdog: откат оборванного apply не удался, повтор на следующем цикле" >> "$RECOVERY_LOG"
+    fi
+  fi
+fi
+
+# --- 1b. оборванный update скриптов (SIGKILL): pending есть, владелец мёртв
+if [ -f "$UPDATE_PENDING" ]; then
+  lockpid=$(cat "$APPLY_LOCK/pid" 2>/dev/null)
+  if [ -z "$lockpid" ] || ! kill -0 "$lockpid" 2>/dev/null; then
+    backup=$(sed -n 's/^backup=//p' "$UPDATE_PENDING" | head -n 1)
+    restored=0
+    restore_file() {
+      cp "$1" "$2.new.$$" && chmod +x "$2.new.$$" && mv "$2.new.$$" "$2"
+    }
+    if [ -n "$backup" ] && [ -d "$backup" ]; then
+      for f in gen-config.sh apply.sh redirect-rules.sh watchdog.sh killswitch.sh restore.sh xray-ai install.sh uninstall.sh update.sh; do
+        [ -f "$backup/$f" ] && restore_file "$backup/$f" "$DIR/$f"
+      done
+      [ -f "$backup/S24xray" ] && restore_file "$backup/S24xray" "$INIT"
+      [ -f "$backup/120-xray-redirect.sh" ] && restore_file "$backup/120-xray-redirect.sh" "$HOOK"
+      if [ -f "$backup/watchdog-cron.sh" ]; then
+        restore_file "$backup/watchdog-cron.sh" "$DIR/watchdog.sh"
+        restore_file "$backup/watchdog-cron.sh" "$CRON"
+      fi
+      if "$DIR/gen-config.sh" >/dev/null 2>&1 \
+         && "$INIT" restart >/dev/null 2>&1 \
+         && pid_alive "$PIDFILE"; then
+        restored=1
+        echo "$(date '+%Y-%m-%d %H:%M:%S') watchdog: оборванный update откатан из $backup" >> "$RECOVERY_LOG"
+      fi
+    fi
+    rm -rf "$APPLY_LOCK"
+    if [ "$restored" = 1 ]; then
+      rm -f "$UPDATE_PENDING"
+    else
+      echo "$(date '+%Y-%m-%d %H:%M:%S') watchdog: откат оборванного update не удался, повтор на следующем цикле" >> "$RECOVERY_LOG"
+    fi
   fi
 fi
 
@@ -127,16 +173,16 @@ fi
 "$INIT" start >/dev/null 2>&1
 sleep 1
 
-# --- 3. не поднялся и исходники битые -> вернуть последнюю рабочую конфигурацию
+# --- 3. не поднялся -> вернуть последнюю рабочую конфигурацию good/
 if ! pid_alive "$PIDFILE"; then
   if [ -f "$GOOD/outbound.json" ] && [ -f "$GOOD/domains.txt" ]; then
-    if ! "$DIR/gen-config.sh" >/dev/null 2>&1; then
-      cp "$GOOD/domains.txt" "$DIR/domains.txt"
-      cp "$GOOD/outbound.json" "$DIR/outbound.json"
-      "$DIR/gen-config.sh" >/dev/null 2>&1 || true
-      "$INIT" start >/dev/null 2>&1
-      sleep 1
-      echo "$(date '+%Y-%m-%d %H:%M:%S') watchdog: исходники битые, восстановлен good/ ($(cat "$GOOD/stamp" 2>/dev/null))" >> "$RECOVERY_LOG"
+    cp "$GOOD/domains.txt" "$DIR/domains.txt"
+    cp "$GOOD/outbound.json" "$DIR/outbound.json"
+    "$DIR/gen-config.sh" >/dev/null 2>&1 || true
+    "$INIT" start >/dev/null 2>&1 || true
+    sleep 1
+    if pid_alive "$PIDFILE"; then
+      echo "$(date '+%Y-%m-%d %H:%M:%S') watchdog: восстановлен good/ ($(cat "$GOOD/stamp" 2>/dev/null))" >> "$RECOVERY_LOG"
     fi
   fi
 fi
@@ -157,7 +203,7 @@ if killswitch_on; then
   # Резервный xray режет домены из списка в block и пускает остальное direct.
   # Если и он не поднялся — REDIRECT остаётся: трафик 80/443 уходит в мёртвый
   # порт и рвётся, утечки на сайты из VPN-списка нет.
-  [ -x "$RULES" ] && "$RULES" up >/dev/null 2>&1
+  ensure_rules
 else
   stop_fallback
   [ -x "$RULES" ] && "$RULES" down >/dev/null 2>&1

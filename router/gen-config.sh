@@ -29,9 +29,11 @@ domains_awk() {
     { sub(/\r$/, ""); gsub(/^[ \t]+|[ \t]+$/, "") }
     /^$/ || /^#/ { next }
     {
-      gsub(/"/, "")
       entry = $0
       if (entry !~ /^(domain|full|keyword|regexp):/) entry = "domain:" entry
+      # JSON-экранирование: regexp:/keyword: могут содержать \, кавычки
+      gsub(/\\/, "\\\\", entry)
+      gsub(/"/, "\\\"", entry)
       if (n++) printf ",\n"
       printf "          \"%s\"", entry
     }
@@ -129,7 +131,7 @@ EOF_TAIL
     rm -f "$tmp"
     return 1
   fi
-  mv "$tmp" "$OUT"
+  # не подменяем config.json, пока не собран и killswitch-конфиг — пара атомарна
 }
 
 build_killswitch() {
@@ -199,11 +201,12 @@ EOF_KS_TAIL
     rm -f "$tmp"
     return 1
   fi
-  mv "$tmp" "$KS_OUT"
 }
 
 build_normal
 build_killswitch
+mv "$OUT.tmp.json" "$OUT"
+mv "$KS_OUT.tmp.json" "$KS_OUT"
 
 COUNT=$(awk '{ sub(/\r$/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } /^$/ || /^#/ { next } { n++ } END { print n+0 }' "$LIST")
 echo "xray: config.json и config.killswitch.json обновлены, доменов: $COUNT"

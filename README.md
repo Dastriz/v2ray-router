@@ -117,15 +117,28 @@ sh /opt/etc/xray/uninstall.sh --keep-package
   Успех — снимок в `/opt/etc/xray/good/`.
 - **оборванный apply**: если процесс убит на середине (pending остался,
   lock-процесс мёртв), cron-сторож в течение минуты сам откатит цель
-  из бэкапа по pending-маркеру и поднимет Xray.
-- **битые исходники**: если Xray не стартует и `gen-config.sh` не может
-  собрать конфиг, сторож вернёт `domains.txt` + `outbound.json` из `good/`
-  и запустит Xray. События пишутся в `/opt/var/log/xray-recovery.log`.
+  из бэкапа по pending-маркеру и поднимет Xray. При `SIGINT/SIGTERM`
+  `apply.sh` оставляет pending для сторожа, а не удаляет его.
+- **iptables после пересборки NDM**: NDM может снести таблицу `filter`
+  (блокировка Teredo/6in4 и защита порта 12345). Сторож раз в минуту
+  проверяет весь набор правил (nat REDIRECT TCP 80/443 и UDP 443, INPUT
+  `12345`, FORWARD UDP 3544 и proto 41) и восстанавливает его; хук
+  `120-xray-redirect.sh` реагирует и на `nat`, и на `filter`.
+- **битые исходники**: если Xray не стартует, сторож пробует вернуть
+  `domains.txt` + `outbound.json` из `good/` и поднять Xray. События
+  пишутся в `/opt/var/log/xray-recovery.log`.
+- **атомарная пара конфигов**: `gen-config.sh` заменяет `config.json` и
+  `config.killswitch.json` только после успешного `xray -test` обоих;
+  `regexp:`/`keyword:` корректно JSON-экранируются. `killswitch.sh on`
+  откажется включать защиту, если конфиг не пересобрался.
 - **оборванная заливка**: временные файлы (`/tmp/*.b64`, `vpntool-*`,
   `v2ray-push-*`, `*.new.*`) старше 30 минут чистит сторож.
 - **обновление скриптов** — одной командой `vpntool.py push` (или кнопкой
   в GUI): загрузка с проверкой md5, установка из staging, `xray -test`,
-  рестарт, проверка VPN, при ошибке — откат скриптов.
+  рестарт, проверка VPN, при ошибке/сигнале — откат скриптов. При жёстком
+  обрыве (`SIGKILL`) остаётся `/opt/var/run/xray-update.pending`, и сторож
+  в течение минуты сам откатывает скрипты из бэкапа.
+- **restore** берёт тот же lock, что apply/update, и не гоняется с ними.
 - **ручной откат** — `vpntool.py restore` (good/) или
   `vpntool.py restore --backup <ts>`; на роутере `/opt/etc/xray/restore.sh`.
   В GUI — кнопка «↩ Восстановить рабочую» на обзоре.
@@ -156,7 +169,7 @@ sh /opt/etc/xray/uninstall.sh --keep-package
 | `/opt/etc/xray/killswitch.sh` | kill switch: `on / off / status` |
 | `/opt/etc/xray/killswitch` | флаг состояния kill switch (`on` / `off`) |
 | `/opt/etc/init.d/S24xray` | init-скрипт: `start/stop/restart/status` |
-| `/opt/etc/ndm/netfilter.d/120-xray-redirect.sh` | NDM-хук для таблицы `nat` |
+| `/opt/etc/ndm/netfilter.d/120-xray-redirect.sh` | NDM-хук для таблиц `nat` и `filter` |
 | `/opt/etc/cron.1min/xray-watchdog.sh` | cron раз в минуту |
 | `/opt/var/log/xray.log` | лог Xray |
 | `/opt/var/log/xray-recovery.log` | журнал авто-восстановлений (watchdog) |
@@ -401,6 +414,9 @@ curl.exe -s -o NUL -w "%{http_code}" https://ya.ru/                   # 302, н�
   адрес назначения не подменяется — для доменов из списка на выход уходит
   исходный IP, а SNI используется только для выбора proxy/direct.
 - `br2` (172.16.1.0/24) не заворачивается в VPN.
+- `warp-exclude.ps1` проверен в Windows PowerShell 5.1 (`powershell -File`);
+  скрипт завершится с ошибкой, если встречает `keyword:`/`regexp:` (их
+  нельзя выразить в Exclude), или если `warp-cli` вернул ошибку.
 - WARP split-tunnel Exclude на ПК синхронизируется с `domains.txt` вручную
   (`warp-exclude.ps1 -Clear -Connect`). Если домен добавлен в `domains.txt`,
   но не исключён в WARP, WARP уведёт его в свой туннель мимо роутера.

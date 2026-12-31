@@ -50,7 +50,10 @@ do_start() {
     rm -f "$PIDFILE"
     return 1
   fi
-  [ -x "$RULES" ] && "$RULES" up
+  if [ -x "$RULES" ] && ! "$RULES" up; then
+    echo "xray: не удалось применить правила iptables" >&2
+    return 1
+  fi
   echo "xray: запущен (pid $(cat "$PIDFILE"))"
 }
 

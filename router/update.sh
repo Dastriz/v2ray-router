@@ -19,6 +19,7 @@ BACK=$DIR/backup
 GOOD=$DIR/good
 RUNDIR=/opt/var/run
 LOCK=$RUNDIR/xray-apply.lock
+UPDATE_PENDING=$RUNDIR/xray-update.pending
 TSP=$(date +%Y%m%d-%H%M%S)
 BD="$BACK/scripts-$TSP"
 
@@ -48,6 +49,10 @@ cleanup() {
   if [ "$SUCCESS" != 1 ] && [ "$ROLLED_BACK" != 1 ] && [ -d "$BD" ]; then
     rollback_scripts
   fi
+  # pending остаётся только при жёстком обрыве (SIGKILL) — его подхватит watchdog
+  if [ "$SUCCESS" = 1 ] || [ "$ROLLED_BACK" = 1 ]; then
+    rm -f "$UPDATE_PENDING"
+  fi
   rm -rf "$LOCK"
 }
 trap cleanup EXIT
@@ -58,6 +63,9 @@ mkdir -p "$BD"
 for f in $FILES; do [ -f "$DIR/$f" ] && cp "$DIR/$f" "$BD/$f"; done
 [ -f "$INIT" ] && cp "$INIT" "$BD/S24xray"
 [ -f "$HOOK" ] && cp "$HOOK" "$BD/120-xray-redirect.sh"
+[ -f "$DIR/watchdog.sh" ] && cp "$DIR/watchdog.sh" "$BD/watchdog-cron.sh"
+[ -d "$BD" ] || { echo "update: не удалось создать бэкап $BD" >&2; exit 1; }
+printf 'backup=%s\n' "$BD" > "$UPDATE_PENDING"
 
 # атомарная установка каждого файла: .new -> mv
 put() {
