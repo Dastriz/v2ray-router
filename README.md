@@ -320,17 +320,52 @@ curl.exe -s https://chatgpt.com/cdn-cgi/trace | findstr "^ip="   # выход ч
 WARP на ПК и роутерный Xray работают одновременно: обычный трафик идёт через
 WARP, а домены из `router/domains.txt` — через роутер (Xray → VLESS-сервер).
 
+Схема прохождения трафика:
+
+```
+Обычный сайт (ya.ru, youtube и т.п.)
+  ПК -> WARP туннель -> Cloudflare WARP -> интернет
+
+Домен из domains.txt (chatgpt.com, claude.ai, gemini.google.com, ...)
+  ПК -> WARP Exclude (не заходит в туннель) -> Ethernet -> роутер
+  роутер: iptables REDIRECT 80/443 -> Xray :12345 -> sniff SNI -> proxy (VLESS)
+  -> выход 144.31.195.127 (DE) -> сайт
+
+WARP-эндпоинт (162.159.198.2:443, SNI consumer-masque.cloudflareclient.com)
+  ПК -> роутер -> Xray sniff (routeOnly) -> не в списке -> direct -> Cloudflare
+```
+
 Как устроено:
 - `warp-exclude.ps1` выключает trusted-сети (иначе WARP отключается на
-  Ethernet/Wi-Fi) и добавляет в WARP split-tunnel **Exclude** каждый домен
-  из `router/domains.txt` в виде `host` и `*.host` — эти адреса не попадают
-  в туннель WARP и уходят на роутер, где Xray ловит их по SNI.
+  Ethernet/Wi-Fi), включает MASQUE HTTP/2 и добавляет в WARP split-tunnel
+  **Exclude** каждый домен из `router/domains.txt` в виде `host` и `*.host` —
+  эти адреса не попадают в туннель WARP и уходят на роутер, где Xray ловит
+  их по SNI. WARP-клиент ставится только на ПК, на роутере его нет.
 - На роутере `gen-config.sh` использует `routeOnly: true`: SNI применяется
   только к маршрутизации, адрес назначения не подменяется. Поэтому SNI
   WARP-эндпоинта (`consumer-masque.cloudflareclient.com`, которого нет в
   DNS) не роняет соединение — WARP-трафик не входит в списки и идёт direct.
+- Из правил прокси убраны IP WARP и `cloudflareclient.com`, из inbound'ов
+  убран `warp-udp`: иначе WARP-эндпоинт уходил в VLESS-выход и получал
+  TLS EOF.
 - Провайдер режет UDP 443/500 к Cloudflare WARP, поэтому WARP переведён на
   MASQUE HTTP/2 (`h2-only`, TCP 443) с эндпоинтом `162.159.198.2:443`.
+
+Почему не работало раньше:
+- WARP подключался по UDP 443/500 — провайдер дропал пакеты, `AllChecksTimedOut`.
+- При `routeOnly:false` Xray подменял адрес назначения на SNI
+  `consumer-masque-proxy.cloudflareclient.com`; такого домена нет в DNS,
+  соединение обрывалось с `TLS handshake failed unexpected EOF`.
+- Когда WARP-IP и `cloudflareclient.com` шли через прокси, VLESS-выход тоже
+  получал TLS EOF от этого SNI, поэтому эндпоинт WARP должен идти direct.
+
+Что нужно после правок:
+- `domains.txt` изменён — запустить `.\warp-exclude.ps1 -Clear -Connect`
+  (пересинхронизирует Exclude в WARP).
+- `gen-config.sh` изменён — `vpntool.py push` (пересоберёт конфиг Xray и
+  перезапустит его с проверкой/откатом).
+- На ПК нужен установленный Cloudflare WARP; на роутере — только Xray и
+  iptables, никакого клиента Cloudflare.
 
 ```powershell
 # из папки v2ray-router, один раз и после правки domains.txt
@@ -356,9 +391,9 @@ curl.exe -s -o NUL -w "%{http_code}" https://ya.ru/                   # 302, н�
   через userspace Xray — небольшой расход CPU и потолок скорости по роутеру.
 - Домены, которые отдают TLS только с ECH/без SNI, по SNI не распознаются
   (на практике ИИ-сервисы сейчас отдают обычный SNI).
-- DNS не менялся: резолвит `ndnproxy` на роутере; для доменов из списка
-  Xray передаёт домен в VLESS-сервер (destOverride), т.е. резолв на стороне
-  выхода.
+- DNS не менялся: резолвит `ndnproxy` на роутере. Из-за `routeOnly: true`
+  адрес назначения не подменяется — для доменов из списка на выход уходит
+  исходный IP, а SNI используется только для выбора proxy/direct.
 - `br2` (172.16.1.0/24) не заворачивается в VPN.
 - WARP split-tunnel Exclude на ПК синхронизируется с `domains.txt` вручную
   (`warp-exclude.ps1 -Clear -Connect`). Если домен добавлен в `domains.txt`,
