@@ -1,4 +1,5 @@
 # Список сайтов, которые идут через VPN (Xray на роутере).
+# Правило: только ИИ-сервисы, недоступные из РФ. Работающие напрямую — мимо VPN.
 # Одна строка = один домен. Поддомены покрываются автоматически.
 # Можно писать domain:example.com / full:example.com / keyword:foo / regexp:...
 # После правки: /opt/etc/init.d/S24xray restart  (конфиг пересоберётся сам)
@@ -18,8 +19,6 @@ gemini.google.com
 aistudio.google.com
 generativelanguage.googleapis.com
 makersuite.google.com
-deepmind.com
-deepmind.google
 # xAI Grok
 grok.com
 x.ai
@@ -28,13 +27,10 @@ perplexity.ai
 # Microsoft Copilot
 copilot.microsoft.com
 # DeepSeek
-deepseek.com
 # opencode
-opencode.ai
 # прочие ИИ-сервисы
 poe.com
 character.ai
-huggingface.co
 mistral.ai
 gemini.google
 alkalimakersuite-pa.clients6.google.com
@@ -58,9 +54,6 @@ content-push.googleapis.com
 gstatic.com
 googleusercontent.com
 ogs.google.com
-ogads-pa.clients6.google.com
-play.google.com
-waa-pa.clients6.google.com
 signaler-pa.googleapis.com
 signaler-pa.clients6.google.com
 geminiweb-pa.clients6.google.com

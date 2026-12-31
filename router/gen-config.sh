@@ -1,25 +1,47 @@
 #!/bin/sh
-# Собирает /opt/etc/xray/config.json из domains.txt и outbound.json.
+# Собирает /opt/etc/xray/config.json из domains.txt и outbound.json,
+# а также /opt/etc/xray/config.killswitch.json для аварийного режима.
 # domains.txt     — список доменов, которые идут через VPN (proxy).
 # outbound.json   — один объект outbound'а proxy (VLESS/REALITY/xhttp и т.п.).
 #
 # LAN-трафик заворачивается в xray через iptables REDIRECT (nat PREROUTING) на :12345.
 # Xray смотрит SNI (destOverride + routeOnly=false) и пускает домены из списка
 # в proxy, остальное — direct.
+#
+# config.killswitch.json — резервный конфиг без VPN: домены из списка уходят
+# в block (доступ к ним рвётся, прямого выхода нет), остальное — direct.
+# Его поднимает watchdog, если основной xray не стартует, при kill switch = on.
 set -e
 
 DIR=/opt/etc/xray
 LIST="$DIR/domains.txt"
 OUTBOUND="$DIR/outbound.json"
 OUT="$DIR/config.json"
-TMP="$OUT.tmp.json"
+KS_OUT="$DIR/config.killswitch.json"
 XRAY=/opt/sbin/xray
 
 [ -f "$LIST" ] || { echo "нет $LIST" >&2; exit 1; }
 [ -f "$OUTBOUND" ] || { echo "нет $OUTBOUND" >&2; exit 1; }
 
-{
-cat <<'EOF_HEAD'
+domains_awk() {
+  awk '
+    { sub(/\r$/, ""); gsub(/^[ \t]+|[ \t]+$/, "") }
+    /^$/ || /^#/ { next }
+    {
+      gsub(/"/, "")
+      entry = $0
+      if (entry !~ /^(domain|full|keyword|regexp):/) entry = "domain:" entry
+      if (n++) printf ",\n"
+      printf "          \"%s\"", entry
+    }
+    END { if (n) printf "\n" }
+  ' "$LIST"
+}
+
+build_normal() {
+  tmp="$OUT.tmp.json"
+  {
+    cat <<'EOF_HEAD'
 {
   "log": {
     "loglevel": "warning"
@@ -54,9 +76,9 @@ cat <<'EOF_HEAD'
   "outbounds": [
 EOF_HEAD
 
-cat "$OUTBOUND"
+    cat "$OUTBOUND"
 
-cat <<'EOF_MID'
+    cat <<'EOF_MID'
 ,
     {
       "tag": "direct",
@@ -81,20 +103,9 @@ cat <<'EOF_MID'
         "domain": [
 EOF_MID
 
-awk '
-  { sub(/\r$/, ""); gsub(/^[ \t]+|[ \t]+$/, "") }
-  /^$/ || /^#/ { next }
-  {
-    gsub(/"/, "")
-    entry = $0
-    if (entry !~ /^(domain|full|keyword|regexp):/) entry = "domain:" entry
-    if (n++) printf ",\n"
-    printf "          \"%s\"", entry
-  }
-  END { if (n) printf "\n" }
-' "$LIST"
+    domains_awk
 
-cat <<'EOF_TAIL'
+    cat <<'EOF_TAIL'
         ],
         "outboundTag": "proxy"
       },
@@ -107,15 +118,89 @@ cat <<'EOF_TAIL'
   }
 }
 EOF_TAIL
-} > "$TMP"
+  } > "$tmp"
 
-if ! "$XRAY" run -test -c "$TMP" >/dev/null 2>&1; then
-  echo "xray: конфиг не прошёл проверку, оставляю старый" >&2
-  "$XRAY" run -test -c "$TMP" >&2 || true
-  rm -f "$TMP"
-  exit 1
-fi
+  if ! "$XRAY" run -test -c "$tmp" >/dev/null 2>&1; then
+    echo "xray: config.json не прошёл проверку, оставляю старый" >&2
+    "$XRAY" run -test -c "$tmp" >&2 || true
+    rm -f "$tmp"
+    return 1
+  fi
+  mv "$tmp" "$OUT"
+}
 
-mv "$TMP" "$OUT"
+build_killswitch() {
+  tmp="$KS_OUT.tmp.json"
+  {
+    cat <<'EOF_KS_HEAD'
+{
+  "log": {
+    "loglevel": "warning"
+  },
+  "inbounds": [
+    {
+      "tag": "transparent",
+      "listen": "0.0.0.0",
+      "port": 12345,
+      "protocol": "dokodemo-door",
+      "settings": {
+        "network": "tcp",
+        "followRedirect": true
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": ["http", "tls", "quic"],
+        "routeOnly": false
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "direct",
+      "protocol": "freedom"
+    },
+    {
+      "tag": "block",
+      "protocol": "blackhole"
+    }
+  ],
+  "routing": {
+    "domainStrategy": "AsIs",
+    "rules": [
+      {
+        "type": "field",
+        "inboundTag": ["transparent"],
+        "domain": [
+EOF_KS_HEAD
+
+    domains_awk
+
+    cat <<'EOF_KS_TAIL'
+        ],
+        "outboundTag": "block"
+      },
+      {
+        "type": "field",
+        "inboundTag": ["transparent"],
+        "outboundTag": "direct"
+      }
+    ]
+  }
+}
+EOF_KS_TAIL
+  } > "$tmp"
+
+  if ! "$XRAY" run -test -c "$tmp" >/dev/null 2>&1; then
+    echo "xray: config.killswitch.json не прошёл проверку" >&2
+    "$XRAY" run -test -c "$tmp" >&2 || true
+    rm -f "$tmp"
+    return 1
+  fi
+  mv "$tmp" "$KS_OUT"
+}
+
+build_normal
+build_killswitch
+
 COUNT=$(awk '{ sub(/\r$/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } /^$/ || /^#/ { next } { n++ } END { print n+0 }' "$LIST")
-echo "xray: config.json обновлён, доменов: $COUNT"
+echo "xray: config.json и config.killswitch.json обновлены, доменов: $COUNT"

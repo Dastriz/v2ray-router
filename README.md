@@ -1,7 +1,11 @@
 # Xray VPN на Keenetic — только для выбранных сайтов (ИИ)
 
 Маршрутизация трафика из LAN (`br0`) через VLESS/REALITY-сервер
-**только для доменов из белого списка** (`domains.txt`, по умолчанию — сервисы ИИ).
+**только для доменов из белого списка** (`domains.txt`).
+Политика списка: **ИИ-сервисы, недоступные из РФ** (OpenAI, Claude,
+Gemini, Grok, Perplexity, Copilot, Character.AI и т.п.). Сервисы, которые
+работают из России напрямую (DeepSeek, HuggingFace и подобные), в список
+не входят и идут без VPN.
 Всё остальное идёт напрямую; `nfqws2` продолжает работать на прямом трафике.
 
 В репозитории: скрипты установки/удаления на роутер, консольный инструмент
@@ -87,13 +91,16 @@ sh /opt/etc/xray/uninstall.sh --keep-package
   NDM; cron-сторож раз в минуту перезапускает Xray. Если поднять не вышло,
   поведение зависит от kill switch:
   - **kill switch вкл** (`/opt/etc/xray/killswitch` = `on`, по умолчанию):
-    правила REDIRECT остаются на месте. Трафик сайтов из VPN-списка уходит
-    в мёртвый порт и рвётся, а не идёт напрямую с российского IP — утечки нет;
+    сторож поднимает резервный Xray с `config.killswitch.json` — сайты из
+    VPN-списка рвутся (`block`), остальной интернет работает напрямую;
+    если и резервный не поднялся — REDIRECT остаётся, трафик списка уходит
+    в мёртвый порт и рвётся. В обоих случаях сайты из списка не идут
+    напрямую с российского IP — утечки нет;
   - **kill switch выкл**: сторож снимает REDIRECT, чтобы LAN не осталась
     без интернета, но сайты из списка в это время доступны напрямую.
-  Он же подрезает `/opt/var/log/xray.log` при размере > 2 МБ (хвост 200 КБ),
-  чтобы access-log не съел flash. `restart` в `S24xray` `nat`-правила не
-  снимает — окна без REDIRECT при смене списка/ключа нет.
+  Сторож же подрезает `/opt/var/log/xray.log` при размере > 2 МБ (хвост
+  200 КБ), чтобы access-log не съел flash. `restart` в `S24xray`
+  `nat`-правила не снимает — окна без REDIRECT при смене списка/ключа нет.
 
 ## Файлы на роутере
 
@@ -103,6 +110,7 @@ sh /opt/etc/xray/uninstall.sh --keep-package
 | `/opt/etc/xray/outbound.json` | proxy-outbound (ключ VPN: VLESS/REALITY/xhttp) |
 | `/opt/etc/xray/gen-config.sh` | собирает `config.json` из `outbound.json` + `domains.txt`, проверяет `xray -test` |
 | `/opt/etc/xray/config.json` | сгенерированный конфиг Xray |
+| `/opt/etc/xray/config.killswitch.json` | резервный конфиг для kill switch: домены списка → `block`, остальное → `direct` |
 | `/opt/etc/xray/apply.sh` | атомарное применение `outbound`/`domains`: бэкап, `xray -test`, рестарт, откат |
 | `/opt/etc/xray/backup/<ts>/` | последние 10 бэкапов |
 | `/opt/etc/xray/redirect-rules.sh` | `nat`-цепочка `XRAY_REDIRECT` и защита порта `12345` |
@@ -255,6 +263,7 @@ python vpntool.py vpn set <...> --dry-run  # только показать, чт
 tail -n 30 /opt/var/log/xray.log
 iptables -t nat -S PREROUTING | grep XRAY
 iptables -t nat -S XRAY_REDIRECT
+/opt/etc/xray/killswitch.sh status
 ```
 
 С ПК в LAN:
@@ -278,6 +287,10 @@ curl.exe -s https://chatgpt.com/cdn-cgi/trace | findstr "^ip="   # выход ч
   Xray передаёт домен в VLESS-сервер (destOverride), т.е. резолв на стороне
   выхода.
 - `br2` (172.16.1.0/24) не заворачивается в VPN.
+- Сработавший kill switch — это осознанный разрыв: сайты из VPN-списка
+  недоступны, пока основной Xray не поднимется (обычно ≤ 1 минуты, цикл
+  cron). Такова цена отсутствия утечки; выключается
+  `vpntool.py killswitch off` или кнопкой в GUI.
 
 ## Ручное удаление (если скрипт недоступен)
 

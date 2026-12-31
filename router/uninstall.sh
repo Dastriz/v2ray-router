@@ -13,6 +13,7 @@ HOOK=/opt/etc/ndm/netfilter.d/120-xray-redirect.sh
 CRON=/opt/etc/cron.1min/xray-watchdog.sh
 LOGFILE=/opt/var/log/xray.log
 PIDFILE=/opt/var/run/xray.pid
+FALLBACK_PID=/opt/var/run/xray-ks.pid
 LOCKDIR=/opt/var/run/xray-redirect.lock
 KEEP_PKG=0
 [ "$1" = "--keep-package" ] && KEEP_PKG=1
@@ -24,10 +25,12 @@ fi
 if [ -x "$INIT" ]; then
   "$INIT" stop || true
 fi
-if [ -f "$PIDFILE" ]; then
-  pid=$(cat "$PIDFILE" 2>/dev/null)
-  case "$pid" in ''|*[!0-9]*) ;; *) kill "$pid" 2>/dev/null || true; sleep 1; kill -9 "$pid" 2>/dev/null || true ;; esac
-fi
+for pf in "$PIDFILE" "$FALLBACK_PID"; do
+  if [ -f "$pf" ]; then
+    pid=$(cat "$pf" 2>/dev/null)
+    case "$pid" in ''|*[!0-9]*) ;; *) kill "$pid" 2>/dev/null || true; sleep 1; kill -9 "$pid" 2>/dev/null || true ;; esac
+  fi
+done
 
 # Страховка: убрать nat-цепочку и INPUT-правило, даже если скрипт правил уже удалён
 while iptables -w -t nat -D PREROUTING -i br0 -j XRAY_REDIRECT 2>/dev/null; do :; done
@@ -36,7 +39,7 @@ iptables -w -t nat -X XRAY_REDIRECT 2>/dev/null || true
 while iptables -w -D INPUT -i br0 -p tcp --dport 12345 -m conntrack ! --ctstate DNAT -j DROP 2>/dev/null; do :; done
 
 # 2. Удалить скрипты и конфиги
-rm -f "$CRON" "$HOOK" "$INIT" "$LOGFILE" "$PIDFILE"
+rm -f "$CRON" "$HOOK" "$INIT" "$LOGFILE" "$PIDFILE" "$FALLBACK_PID"
 rm -rf "$LOCKDIR" "$DIR"
 
 # 3. Убрать пакет xray-core (по желанию можно оставить)

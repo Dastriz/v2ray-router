@@ -6,6 +6,7 @@ PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
 [ "$table" = "nat" ] || exit 0
 
 PIDFILE=/opt/var/run/xray.pid
+FALLBACK_PID=/opt/var/run/xray-ks.pid
 RULES=/opt/etc/xray/redirect-rules.sh
 LOCKDIR=/opt/var/run/xray-redirect.lock
 KILLSWITCH=/opt/etc/xray/killswitch
@@ -15,6 +16,12 @@ KILLSWITCH=/opt/etc/xray/killswitch
 killswitch_on() {
   [ -f "$KILLSWITCH" ] || return 1
   grep -qi '^[[:space:]]*on[[:space:]]*$' "$KILLSWITCH"
+}
+
+pid_alive() {
+  p=$(cat "$1" 2>/dev/null)
+  case "$p" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$p" 2>/dev/null
 }
 
 # один установщик правил за раз
@@ -29,14 +36,11 @@ fi
 echo $$ > "$LOCKDIR/pid"
 trap 'rm -rf "$LOCKDIR"' EXIT INT TERM
 
-pid=$(cat "$PIDFILE" 2>/dev/null)
-case "$pid" in ''|*[!0-9]*) pid="" ;; esac
-
-if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+if pid_alive "$PIDFILE" || pid_alive "$FALLBACK_PID"; then
   "$RULES" up
 elif killswitch_on; then
-  # Xray не запущен, но kill switch включён: правило остаётся,
-  # чтобы сайты из VPN-списка не пошли напрямую после пересборки nat.
+  # xray не запущен, но kill switch включён: правило остаётся, чтобы
+  # сайты из VPN-списка не пошли напрямую после пересборки nat.
   "$RULES" up
 else
   "$RULES" down

@@ -26,6 +26,7 @@ bd="$BACK/$ts"
 mkdir -p "$bd" || { echo "apply: не удалось создать $bd" >&2; exit 1; }
 [ -f "$target" ] && cp "$target" "$bd/$(basename "$target")"
 [ -f "$DIR/config.json" ] && cp "$DIR/config.json" "$bd/config.json"
+[ -f "$DIR/config.killswitch.json" ] && cp "$DIR/config.killswitch.json" "$bd/config.killswitch.json"
 
 new="$target.new.$$"
 tr -d '\r' < "$src" > "$new" || { rm -f "$new"; echo "apply: не удалось прочитать $src" >&2; exit 1; }

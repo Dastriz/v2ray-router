@@ -8,13 +8,31 @@ CONF=/opt/etc/xray/config.json
 GEN=/opt/etc/xray/gen-config.sh
 RULES=/opt/etc/xray/redirect-rules.sh
 PIDFILE=/opt/var/run/xray.pid
+FALLBACK_PID=/opt/var/run/xray-ks.pid
 LOGFILE=/opt/var/log/xray.log
 
+pid_alive() {
+  [ -f "$1" ] || return 1
+  p=$(cat "$1" 2>/dev/null)
+  case "$p" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$p" 2>/dev/null
+}
+
 is_running() {
-  [ -f "$PIDFILE" ] || return 1
-  pid=$(cat "$PIDFILE" 2>/dev/null)
-  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
-  kill -0 "$pid" 2>/dev/null
+  pid_alive "$PIDFILE"
+}
+
+is_fallback_running() {
+  pid_alive "$FALLBACK_PID"
+}
+
+stop_fallback() {
+  p=$(cat "$FALLBACK_PID" 2>/dev/null)
+  case "$p" in
+    ''|*[!0-9]*) ;;
+    *) kill "$p" 2>/dev/null; sleep 1; kill -9 "$p" 2>/dev/null || true ;;
+  esac
+  rm -f "$FALLBACK_PID"
 }
 
 do_start() {
@@ -22,6 +40,8 @@ do_start() {
   [ -x "$GEN" ] && "$GEN" || { echo "xray: генерация конфига не удалась" >&2; return 1; }
   [ -f "$CONF" ] || { echo "xray: нет $CONF" >&2; return 1; }
   mkdir -p /opt/var/run /opt/var/log
+  # освобождаем порт 12345, если работал резервный xray
+  stop_fallback
   "$BIN" run -c "$CONF" >> "$LOGFILE" 2>&1 &
   echo $! > "$PIDFILE"
   sleep 1
@@ -46,6 +66,7 @@ do_kill() {
 do_stop() {
   [ -x "$RULES" ] && "$RULES" down
   do_kill
+  stop_fallback
   echo "xray: остановлен"
 }
 
@@ -56,7 +77,15 @@ case "$1" in
   # перезапускается, иначе трафик LAN на 80/443 на секунду уходит напрямую.
   restart) do_kill; do_start ;;
   status)
-    if is_running; then echo "xray: running (pid $(cat "$PIDFILE"))"; else echo "xray: stopped"; exit 1; fi
+    if is_running; then
+      echo "xray: running (pid $(cat "$PIDFILE"))"
+    elif is_fallback_running; then
+      echo "xray: stopped (killswitch fallback pid $(cat "$FALLBACK_PID"))"
+      exit 1
+    else
+      echo "xray: stopped"
+      exit 1
+    fi
     ;;
   *) echo "usage: $0 {start|stop|restart|status}"; exit 1 ;;
 esac
