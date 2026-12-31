@@ -1,0 +1,16 @@
+# VPN key and router runtime dumps (никогда не публиковать)
+router/outbound.json
+router/backup/
+router/*.bak-*
+*.log
+
+# Python / PyInstaller
+__pycache__/
+*.pyc
+.build-venv/
+build/
+dist/
+*.spec
+
+# Локальные настройки
+settings.json

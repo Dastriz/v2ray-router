@@ -1,0 +1,277 @@
+# Xray VPN на Keenetic — только для выбранных сайтов (ИИ)
+
+Маршрутизация трафика из LAN (`br0`) через VLESS/REALITY-сервер
+**только для доменов из белого списка** (`domains.txt`, по умолчанию — сервисы ИИ).
+Всё остальное идёт напрямую; `nfqws2` продолжает работать на прямом трафике.
+
+В репозитории: скрипты установки/удаления на роутер, консольный инструмент
+`vpntool.py`, настольная программа `V2RayRouter.exe` (Windows, исходник
+`vpntool_gui.py`).
+
+## Установка на роутер
+
+Требуется Keenetic с установленным **Entware** на USB-накопителе (`/opt` есть,
+`opkg` работает) и включённым SSH.
+
+1. Скопируйте папку `router/` на роутер (пример для SSH-порта 222):
+
+   ```powershell
+   scp -P 222 -r router root@192.168.1.1:/tmp/v2ray-router
+   ssh -p 222 root@192.168.1.1
+   ```
+
+2. На роутере выполните установщик:
+
+   ```sh
+   sh /tmp/v2ray-router/install.sh
+   ```
+
+   Скрипт сам:
+   - поставит пакет `xray-core` через `opkg`, если его нет;
+   - разложит скрипты в `/opt/etc/xray/`, init `/opt/etc/init.d/S24xray`,
+     NDM-хук `/opt/etc/ndm/netfilter.d/120-xray-redirect.sh` и cron
+     `/opt/etc/cron.1min/xray-watchdog.sh`;
+   - создаст `/opt/etc/xray/outbound.json` из шаблона `outbound.example.json`
+     (если файла ещё нет) и `domains.txt`;
+   - соберёт `config.json`, проверит его через `xray run -test` и запустит Xray.
+
+3. Задайте свой VPN-ключ:
+   - через программу `V2RayRouter.exe` (раздел «VPN-ключ») или
+   - через `vpntool.py` (см. ниже), или
+   - вручную: отредактировать `/opt/etc/xray/outbound.json` и выполнить
+     `/opt/etc/init.d/S24xray restart`.
+
+Повторный запуск `install.sh` безопасен: существующие `outbound.json` и
+`domains.txt` не перезаписываются.
+
+## Удаление с роутера
+
+На роутере:
+
+```sh
+sh /opt/etc/xray/uninstall.sh
+```
+
+или, если папка репозитория осталась в `/tmp`:
+
+```sh
+sh /tmp/v2ray-router/uninstall.sh
+```
+
+Скрипт останавливает Xray, снимает правила `nat`/`INPUT`, удаляет
+`/opt/etc/xray`, init-скрипт, NDM-хук, cron, лог и pid, затем удаляет пакет
+`xray-core` через `opkg`. Если пакет нужно оставить:
+
+```sh
+sh /opt/etc/xray/uninstall.sh --keep-package
+```
+
+## Как устроено
+
+- `nat PREROUTING` для `-i br0 -p tcp --dports 80,443` делает `REDIRECT`
+  в Xray на порт `12345` (`dokodemo-door` + SNI/HTTP sniffing).
+- UDP 443 (QUIC/HTTP-3) тоже завёрнут в `nat` на порт `12345`: UDP-сокета
+  там нет, ядро отвечает ICMP port unreachable, и браузер уходит на TCP.
+  Это отключает QUIC для всего LAN-трафика `br0`, не только для списка.
+- Прямой доступ из LAN к порту `12345` закрыт (`INPUT DROP` для `br0`,
+  кроме соединений, попавших через REDIRECT/DNAT).
+- TPROXY не используется: в ядре Keenetic `4.9-ndm-6` нет модуля `xt_TPROXY`.
+- Xray решает по домену (SNI / HTTP Host):
+  - домен есть в `domains.txt` → outbound `proxy` (VLESS);
+  - иначе → outbound `direct` (обычный выход провайдера).
+- Локальные сети, `br2` (IoT) и всё, что не `br0`, не перехватываются.
+- `nfqws2` живёт в `mangle` и не тронут.
+- Перезагрузка: `S24xray` в `/opt/etc/init.d` поднимается при старте Entware;
+  хук `120-xray-redirect.sh` возвращает `nat`-правило после пересборки таблиц
+  NDM; cron-сторож раз в минуту перезапускает Xray, а если не вышло — снимает
+  REDIRECT, чтобы LAN не осталась без HTTPS. Он же подрезает
+  `/opt/var/log/xray.log` при размере > 2 МБ (хвост 200 КБ), чтобы access-log
+  не съел flash. `restart` в `S24xray` `nat`-правила не снимает — окна без
+  REDIRECT при смене списка/ключа нет.
+
+## Файлы на роутере
+
+| путь | зачем |
+|---|---|
+| `/opt/etc/xray/domains.txt` | список доменов (правки через GUI / vpntool / `xray-ai`) |
+| `/opt/etc/xray/outbound.json` | proxy-outbound (ключ VPN: VLESS/REALITY/xhttp) |
+| `/opt/etc/xray/gen-config.sh` | собирает `config.json` из `outbound.json` + `domains.txt`, проверяет `xray -test` |
+| `/opt/etc/xray/config.json` | сгенерированный конфиг Xray |
+| `/opt/etc/xray/apply.sh` | атомарное применение `outbound`/`domains`: бэкап, `xray -test`, рестарт, откат |
+| `/opt/etc/xray/backup/<ts>/` | последние 10 бэкапов |
+| `/opt/etc/xray/redirect-rules.sh` | `nat`-цепочка `XRAY_REDIRECT` и защита порта `12345` |
+| `/opt/etc/xray/xray-ai` | управление списком на роутере: `list / add / del / reload` |
+| `/opt/etc/xray/watchdog.sh` | сторож + ротация лога |
+| `/opt/etc/init.d/S24xray` | init-скрипт: `start/stop/restart/status` |
+| `/opt/etc/ndm/netfilter.d/120-xray-redirect.sh` | NDM-хук для таблицы `nat` |
+| `/opt/etc/cron.1min/xray-watchdog.sh` | cron раз в минуту |
+| `/opt/var/log/xray.log` | лог Xray |
+
+## V2RayRouter.exe — настольная программа (Windows)
+
+Готовый файл — в разделе **Releases** репозитория (один exe, без консоли,
+Python внутри, установка не нужна).
+
+Интерфейс — сайдбар слева, четыре раздела:
+
+- **Обзор**
+  - карточка «Роутер»: IP, SSH-порт, пароль root, кнопка подключения/обновления;
+  - плитки состояния: Xray (работает/остановлен), перехват LAN (правило nat),
+    конфиг (`xray -test`), число сайтов в VPN;
+  - «VPN-ключ сейчас» — протокол, сервер, транспорт, SNI;
+  - «Выход в интернет через VPN» — проверка `cdn-cgi/trace` (IP, страна,
+    узел, HTTP/TLS), кнопки «Проверить выход» и «Перезапустить Xray».
+- **VPN-ключ**
+  - три способа заменить ключ: вставить ссылку `vless://`, выбрать файл
+    (`config.json` v2rayN целиком или готовый `outbound.json`), открыть
+    JSON-редактор вручную;
+  - «Текущий ключ на роутере» — сводка, загрузка с роутера, показ JSON,
+    проверка соединения;
+  - «Параметры VLESS» (раскрывающаяся форма): адрес, порт, UUID, flow,
+    encryption, транспорт, security, SNI/fingerprint/pbk/sid/spx,
+    host/path/mode и Extra (JSON) для xhttp;
+  - после импорта появляется баннер «Есть неприменённые изменения» с кнопками
+    «Применить на роутер» и «Отменить»; применение — заливка, бэкап,
+    `xray -test`, рестарт; при ошибке — автоматический откат на прежний ключ.
+- **Сайты через VPN**
+  - добавление домена или ссылки (можно несколько через пробел/строки),
+    поиск по списку, удаление выбранных (Ctrl/Shift или Delete), импорт/экспорт
+    `.txt`, обновление списка; каждое изменение сразу применяется на роутере.
+- **Журнал**
+  - лента операций программы и ответов роутера, копирование и очистка.
+
+Тема интерфейса — тёмная по умолчанию, светлая переключается кнопкой
+«☀ Светлая тема» внизу сайдбара (выбор сохраняется в
+`%APPDATA%\v2ray-router\settings.json`; несохранённые правки формы при
+переключении не теряются).
+
+Режим цензуры («🙈 Цензура: вкл» в сайдбаре, включён по умолчанию) скрывает
+IP сервера и роутера, UUID, SNI, public key/sid/spx, encryption, содержимое
+Extra и результат проверки выхода — в обзоре, сводке ключа, журнале, окне
+«Показать JSON ключа» и буфере обмена. В форме правки значения остаются
+рабочими: поля показываются точками и раскрываются по фокусу, Extra —
+по клику. Состояние сохраняется в настройках.
+Исключение — «JSON вручную»: это рабочий редактор, он показывает сырой
+`outbound.json` (иначе правка невозможна) и выводит при включённой цензуре
+предупреждение «здесь сырые данные ключа». Для показа/копирования с маской
+используйте «Показать JSON ключа».
+
+Подключение: IP роутера, SSH-порт (222), пароль root. Пароль **не сохраняется
+на диск**; можно задать `V2RAY_ROUTER_PASSWORD` (или `NFQWS_PASSWORD`) до
+запуска — тогда программа подключится сама. Внизу сайдбара —
+«⚙ Параметры SSH»: пользователь, hostkey, путь к `plink.exe` (иначе ищется
+в PATH и `D:\PuTTY\plink.exe`) и кнопка локальной синхронизации
+`router\domains.txt` / `router\outbound.json`.
+
+Пересборка exe после правок исходников:
+
+```powershell
+cd v2ray-router
+.\build_exe.bat
+```
+
+Исходники: `vpntool_gui.py` (интерфейс, Tkinter) + `vpntool.py` (логика
+SSH/заливки/разбора конфигов, общая с CLI).
+
+## vpntool.py — управление с ПК (CLI)
+
+Нужен Python 3.10+ и `plink.exe` (в PATH или `D:\PuTTY\plink.exe`).
+Пароль берётся из `V2RAY_ROUTER_PASSWORD` (или `NFQWS_PASSWORD`), иначе
+спрашивается скрыто. В файлы пароль не пишется.
+
+```powershell
+$env:V2RAY_ROUTER_PASSWORD = "<пароль root>"
+
+python vpntool.py status --check         # xray, nat-правило, конфиг, проверка выхода через VPN
+python vpntool.py list                   # домены, которые идут через VPN
+python vpntool.py add example.com        # добавить (можно URL и сразу несколько)
+python vpntool.py add https://site.org/page other.org
+python vpntool.py del example.com        # удалить
+python vpntool.py import sites.txt       # добавить из файла (по одному в строке)
+python vpntool.py export sites.txt       # сохранить список в файл
+python vpntool.py reload                 # пересобрать конфиг и перезапустить xray
+python vpntool.py sync                   # стянуть domains.txt и outbound.json с роутера в router/
+```
+
+### Смена VPN (ключа)
+
+```powershell
+# из конфига v2rayN (binConfigs\config.json — берётся proxy-outbound):
+python vpntool.py vpn set "C:\path\to\config.json"
+
+# из ссылки «Поделиться» v2rayN (vless://uuid@host:port?type=xhttp&security=reality&...):
+python vpntool.py vpn set "vless://..."
+
+# из готового outbound.json (или JSON-строкой):
+python vpntool.py vpn set my-outbound.json
+
+python vpntool.py vpn show               # текущий ключ кратко
+python vpntool.py vpn show --raw         # текущий outbound.json целиком
+python vpntool.py vpn set <...> --dry-run  # только показать, что уйдёт на роутер
+```
+
+`vpn set` заливает `outbound.json` на роутер, `gen-config.sh` проверяет
+конфиг через `xray -test`, затем `S24xray restart`. Если проверка или рестарт
+не удались — `apply.sh` возвращает прежний `outbound.json`, пересобирает
+конфиг и поднимает Xray на старом ключе. Бэкап каждого применения —
+`/opt/etc/xray/backup/<ts>/` (хранятся 10 последних). После успеха локальная
+копия обновляется в `router/outbound.json`.
+
+### Как добавить / удалить сайт на роутере (SSH, порт 222)
+
+```sh
+/opt/etc/xray/xray-ai list                       # показать список
+/opt/etc/xray/xray-ai add example.com site2.org  # добавить (поддомены покрыты)
+/opt/etc/xray/xray-ai del example.com            # удалить
+/opt/etc/xray/xray-ai reload                     # перечитать список вручную
+```
+
+`add`/`del` идут через `apply.sh`: бэкап → `gen-config.sh` (`xray -test`) →
+`S24xray restart`; при ошибке — откат. Формат строки в `domains.txt`: просто
+`example.com` (то же, что `domain:example.com` — домен и все поддомены), либо
+`full:`, `keyword:`, `regexp:` — как в Xray. Строки с `#` — комментарии.
+
+Можно отредактировать `/opt/etc/xray/domains.txt` вручную (LF, UTF-8) и
+выполнить `/opt/etc/init.d/S24xray restart` (или `/opt/etc/xray/xray-ai reload`).
+
+## Проверка
+
+```sh
+/opt/etc/init.d/S24xray status
+tail -n 30 /opt/var/log/xray.log
+iptables -t nat -S PREROUTING | grep XRAY
+iptables -t nat -S XRAY_REDIRECT
+```
+
+С ПК в LAN:
+
+```powershell
+curl.exe -s https://api.ipify.org                                # прямой выход провайдера
+curl.exe -s https://chatgpt.com/cdn-cgi/trace | findstr "^ip="   # выход через VPN
+```
+
+## Ограничения
+
+- Проксируется TCP 80/443 из `br0` через userspace Xray; UDP 443 (QUIC)
+  завёрнут в `nat` на порт без UDP-сокета (ICMP port unreachable), поэтому
+  браузеры откатываются на TCP/HTTPS. QUIC для LAN-трафика `br0` фактически
+  отключён.
+- Все HTTP/HTTPS-соединения `br0` (и домены не из списка тоже) проходят
+  через userspace Xray — небольшой расход CPU и потолок скорости по роутеру.
+- Домены, которые отдают TLS только с ECH/без SNI, по SNI не распознаются
+  (на практике ИИ-сервисы сейчас отдают обычный SNI).
+- DNS не менялся: резолвит `ndnproxy` на роутере; для доменов из списка
+  Xray передаёт домен в VLESS-сервер (destOverride), т.е. резолв на стороне
+  выхода.
+- `br2` (172.16.1.0/24) не заворачивается в VPN.
+
+## Ручное удаление (если скрипт недоступен)
+
+```sh
+/opt/etc/init.d/S24xray stop
+rm -f /opt/etc/cron.1min/xray-watchdog.sh \
+      /opt/etc/ndm/netfilter.d/120-xray-redirect.sh \
+      /opt/etc/init.d/S24xray
+rm -rf /opt/etc/xray /opt/var/log/xray.log /opt/var/run/xray.pid
+opkg remove xray-core
+```

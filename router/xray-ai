@@ -1,0 +1,101 @@
+#!/bin/sh
+# Управление списком доменов, которые идут через VPN (Xray на роутере).
+#   xray-ai list
+#   xray-ai add example.com [https://site.org/path ...]
+#   xray-ai del example.com [...]
+#   xray-ai reload
+# Правка атомарная: apply.sh делает бэкап, проверяет конфиг и перезапускает xray.
+PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
+LIST=/opt/etc/xray/domains.txt
+APPLY=/opt/etc/xray/apply.sh
+INIT=/opt/etc/init.d/S24xray
+
+usage() {
+  echo "usage: $0 list | add <domain>... | del <domain>... | reload" >&2
+  exit 1
+}
+
+normalize() {
+  d=$(printf '%s' "$1" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr 'A-Z' 'a-z')
+  case "$d" in
+    domain:*|full:*|keyword:*|regexp:*) ;;
+    *://*) d=$(printf '%s' "$d" | sed 's#^[a-z][a-z0-9+.-]*://##; s#^[^/@]*@##; s#[/?#].*$##; s#:.*$##') ;;
+    *) d=$(printf '%s' "$d" | sed 's#[/?#].*$##') ;;
+  esac
+  printf '%s' "$d"
+}
+
+escape_re() {
+  printf '%s' "$1" | sed 's/[.[\*^$()+?{|]/\\&/g'
+}
+
+# есть ли уже такая запись (с префиксом или без)
+find_line() {
+  d="$1"
+  re=$(escape_re "$d")
+  grep -i "^[[:space:]]*\(domain:\|full:\|keyword:\|regexp:\)\{0,1\}$re[[:space:]]*$" "$LIST"
+}
+
+apply_list() {
+  if "$APPLY" domains "$1"; then
+    return 0
+  fi
+  echo "xray-ai: список не применён, оставлен прежний" >&2
+  return 1
+}
+
+case "$1" in
+  list)
+    grep -v '^[[:space:]]*#' "$LIST" | grep -v '^[[:space:]]*$'
+    ;;
+  add)
+    shift
+    [ $# -ge 1 ] || usage
+    tmp="$LIST.tmp.$$"
+    cp "$LIST" "$tmp"
+    changed=0
+    for arg in "$@"; do
+      d=$(normalize "$arg")
+      [ -n "$d" ] || continue
+      if find_line "$d" >/dev/null; then
+        echo "уже есть: $d"
+        continue
+      fi
+      printf '%s\n' "$d" >> "$tmp"
+      echo "добавлен: $d"
+      changed=1
+    done
+    if [ "$changed" = 1 ]; then
+      apply_list "$tmp" || { rm -f "$tmp"; exit 1; }
+    fi
+    rm -f "$tmp"
+    ;;
+  del)
+    shift
+    [ $# -ge 1 ] || usage
+    tmp="$LIST.tmp.$$"
+    cp "$LIST" "$tmp"
+    changed=0
+    for arg in "$@"; do
+      d=$(normalize "$arg")
+      [ -n "$d" ] || continue
+      if find_line "$d" >/dev/null; then
+        re=$(escape_re "$d")
+        grep -vi "^[[:space:]]*\(domain:\|full:\|keyword:\|regexp:\)\{0,1\}$re[[:space:]]*$" "$tmp" > "$tmp.2"
+        mv "$tmp.2" "$tmp"
+        echo "удалён: $d"
+        changed=1
+      else
+        echo "не найден: $d"
+      fi
+    done
+    if [ "$changed" = 1 ]; then
+      apply_list "$tmp" || { rm -f "$tmp"; exit 1; }
+    fi
+    rm -f "$tmp"
+    ;;
+  reload)
+    "$INIT" restart
+    ;;
+  *) usage ;;
+esac

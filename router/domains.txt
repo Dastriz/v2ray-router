@@ -1,0 +1,66 @@
+# Список сайтов, которые идут через VPN (Xray на роутере).
+# Одна строка = один домен. Поддомены покрываются автоматически.
+# Можно писать domain:example.com / full:example.com / keyword:foo / regexp:...
+# После правки: /opt/etc/init.d/S24xray restart  (конфиг пересоберётся сам)
+
+# OpenAI / ChatGPT
+chatgpt.com
+openai.com
+oaistatic.com
+oaiusercontent.com
+sora.com
+# Anthropic
+claude.ai
+anthropic.com
+claudeusercontent.com
+# Google Gemini / AI Studio
+gemini.google.com
+aistudio.google.com
+generativelanguage.googleapis.com
+makersuite.google.com
+deepmind.com
+deepmind.google
+# xAI Grok
+grok.com
+x.ai
+# Perplexity
+perplexity.ai
+# Microsoft Copilot
+copilot.microsoft.com
+# DeepSeek
+deepseek.com
+# opencode
+opencode.ai
+# прочие ИИ-сервисы
+poe.com
+character.ai
+huggingface.co
+mistral.ai
+gemini.google
+alkalimakersuite-pa.clients6.google.com
+proactivebackend-pa.googleapis.com
+geller-pa.googleapis.com
+ai.google.dev
+ai.google
+notebooklm.google.com
+notebooklm.google
+labs.google
+antigravity.google
+antigravity-pa.googleapis.com
+cloudcode-pa.googleapis.com
+daily-cloudcode-pa.googleapis.com
+cloudaicompanion.googleapis.com
+accounts.google.com
+oauth2.googleapis.com
+www.googleapis.com
+apis.google.com
+content-push.googleapis.com
+gstatic.com
+googleusercontent.com
+ogs.google.com
+ogads-pa.clients6.google.com
+play.google.com
+waa-pa.clients6.google.com
+signaler-pa.googleapis.com
+signaler-pa.clients6.google.com
+geminiweb-pa.clients6.google.com
