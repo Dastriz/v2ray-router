@@ -64,7 +64,15 @@ R_CONFIG = f"{R_DIR}/config.json"
 R_APPLY = f"{R_DIR}/apply.sh"
 R_INIT = "/opt/etc/init.d/S24xray"
 R_KILLSWITCH = f"{R_DIR}/killswitch.sh"
+R_RESTORE = f"{R_DIR}/restore.sh"
 R_CURL = "/opt/bin/curl"
+
+# скрипты, которые vpntool.py push заливает на роутер (данные domains/outbound не трогаются)
+PUSH_FILES = (
+    "gen-config.sh", "apply.sh", "redirect-rules.sh", "watchdog.sh",
+    "killswitch.sh", "restore.sh", "xray-ai", "update.sh",
+    "S24xray", "120-xray-redirect.sh", "install.sh", "uninstall.sh",
+)
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 PREFIXES = ("domain:", "full:", "keyword:", "regexp:")
@@ -623,6 +631,9 @@ def cmd_status(args: argparse.Namespace, router: Router) -> int:
     rc_ks, ks_out = router.run(f"exec {R_KILLSWITCH} status")
     ks_state = ks_out.strip().splitlines()[-1].strip() if ks_out.strip() else "off"
     print(f"kill switch: {ks_state}")
+    rc_g, g_out = router.run(f"exec cat {R_DIR}/good/stamp")
+    if rc_g == 0 and g_out.strip():
+        print(f"good:       {g_out.strip().splitlines()[-1]}")
 
     try:
         text = fetch_domains(router)
@@ -774,6 +785,47 @@ def cmd_killswitch(args: argparse.Namespace, router: Router) -> int:
     return 0
 
 
+def cmd_restore(args: argparse.Namespace, router: Router) -> int:
+    if args.list:
+        print(router.must(f"exec {R_RESTORE} list"))
+        return 0
+    if args.backup:
+        out = router.must(f"exec {R_RESTORE} backup {args.backup}")
+    else:
+        out = router.must(f"exec {R_RESTORE}")
+    if out:
+        print(out)
+    return 0
+
+
+def cmd_push(args: argparse.Namespace, router: Router) -> int:
+    src = pathlib.Path(args.dir) if args.dir else LOCAL_ROUTER
+    if not src.is_dir():
+        raise ToolError(f"нет каталога {src}")
+    missing = [f for f in PUSH_FILES
+               if not (src / f).is_file() or (src / f).stat().st_size == 0]
+    if missing:
+        raise ToolError("в каталоге нет файлов: " + ", ".join(missing))
+    token = secrets.token_hex(6)
+    remote = f"/tmp/v2ray-push-{token}"
+    router.must(f"exec mkdir -p {remote}")
+    try:
+        for name in PUSH_FILES:
+            router.upload((src / name).read_bytes(), f"{remote}/{name}")
+        rc, out = router.run(f"exec sh {remote}/update.sh {remote}", timeout=180)
+        if out:
+            print(out)
+        if rc != 0:
+            raise ToolError("обновление скриптов не удалось: роутер откатил изменения")
+    finally:
+        try:
+            router.run(f"exec rm -rf {remote}", timeout=30)
+        except ToolError:
+            pass
+    print(f"скрипты залиты: {len(PUSH_FILES)} файлов")
+    return 0
+
+
 def cmd_sync(args: argparse.Namespace, router: Router) -> int:
     text = fetch_domains(router)
     save_local("domains.txt", text)
@@ -867,6 +919,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("sync", parents=[common], help="стянуть domains.txt и outbound.json с роутера в router/")
     sp.set_defaults(func=cmd_sync)
+
+    sp = sub.add_parser("restore", parents=[common],
+                        help="вернуть последнюю рабочую конфигурацию (good/) или бэкап")
+    sp.add_argument("--backup", default=None, help="имя бэкапа из backup/ (по умолчанию good/)")
+    sp.add_argument("--list", action="store_true", help="показать good и бэкапы")
+    sp.set_defaults(func=cmd_restore)
+
+    sp = sub.add_parser("push", parents=[common],
+                        help="залить скрипты router/ на роутер атомарно (md5 + откат при ошибке)")
+    sp.add_argument("--dir", default=None, help="каталог со скриптами (по умолчанию router/)")
+    sp.set_defaults(func=cmd_push)
 
     spv = sub.add_parser("vpn", help="управление ключом/конфигом VPN")
     subv = spv.add_subparsers(dest="vpn_cmd", required=True)

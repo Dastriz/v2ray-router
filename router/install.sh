@@ -26,7 +26,7 @@ fi
 
 mkdir -p "$DIR" /opt/etc/init.d /opt/etc/ndm/netfilter.d /opt/etc/cron.1min /opt/var/log /opt/var/run
 
-for f in gen-config.sh apply.sh redirect-rules.sh watchdog.sh xray-ai killswitch.sh; do
+for f in gen-config.sh apply.sh redirect-rules.sh watchdog.sh xray-ai killswitch.sh restore.sh update.sh; do
   cp "$SRC/$f" "$DIR/$f"
   chmod +x "$DIR/$f"
 done
@@ -57,6 +57,16 @@ if "$INIT" status >/dev/null 2>&1; then
   "$INIT" restart
 else
   "$INIT" start
+fi
+
+# снимок последней рабочей конфигурации (для restore/watchdog)
+if "$INIT" status >/dev/null 2>&1; then
+  mkdir -p "$DIR/good"
+  cp "$DIR/domains.txt" "$DIR/good/domains.txt" 2>/dev/null || true
+  cp "$DIR/outbound.json" "$DIR/good/outbound.json" 2>/dev/null || true
+  cp "$DIR/config.json" "$DIR/good/config.json" 2>/dev/null || true
+  cp "$DIR/config.killswitch.json" "$DIR/good/config.killswitch.json" 2>/dev/null || true
+  date +%Y-%m-%dT%H:%M:%S > "$DIR/good/stamp"
 fi
 
 echo "install: готово"

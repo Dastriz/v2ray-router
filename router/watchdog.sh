@@ -4,16 +4,26 @@
 #                     домены из списка в block, остальное direct;
 #                     если и он не стартует — REDIRECT оставить (fail closed);
 #   kill switch off — снять REDIRECT, чтобы LAN не осталась без интернета.
+# Кроме того:
+#  - если остался pending-маркер оборванного apply — откатить цель из бэкапа;
+#  - если конфиг не проходит xray -test — вернуть good/ (последняя рабочая);
+#  - подчистить старые временные файлы в /tmp и /opt/etc/xray.
 PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
+DIR=/opt/etc/xray
+CONF=$DIR/config.json
+GOOD=$DIR/good
 PIDFILE=/opt/var/run/xray.pid
 FALLBACK_PID=/opt/var/run/xray-ks.pid
+APPLY_PENDING=/opt/var/run/xray-apply.pending
+APPLY_LOCK=/opt/var/run/xray-apply.lock
 BIN=/opt/sbin/xray
-FALLBACK_CONF=/opt/etc/xray/config.killswitch.json
+FALLBACK_CONF=$DIR/config.killswitch.json
 INIT=/opt/etc/init.d/S24xray
-RULES=/opt/etc/xray/redirect-rules.sh
+RULES=$DIR/redirect-rules.sh
 LOGFILE=/opt/var/log/xray.log
-KILLSWITCH=/opt/etc/xray/killswitch
+RECOVERY_LOG=/opt/var/log/xray-recovery.log
+KILLSWITCH=$DIR/killswitch
 
 killswitch_on() {
   [ -f "$KILLSWITCH" ] || return 1
@@ -51,6 +61,35 @@ if [ -f "$LOGFILE" ] && [ "$(wc -c < "$LOGFILE" 2>/dev/null || echo 0)" -gt 2097
     cat "$LOGFILE.tmp" > "$LOGFILE" && rm -f "$LOGFILE.tmp"
 fi
 
+# --- 1. оборванный apply: pending есть, а процесс-владелец мёртв -> откат
+if [ -f "$APPLY_PENDING" ]; then
+  lockpid=$(cat "$APPLY_LOCK/pid" 2>/dev/null)
+  if [ -z "$lockpid" ] || ! kill -0 "$lockpid" 2>/dev/null; then
+    target=$(sed -n 's/^target=//p' "$APPLY_PENDING" | head -n 1)
+    backup=$(sed -n 's/^backup=//p' "$APPLY_PENDING" | head -n 1)
+    case "$target" in
+      "$DIR/outbound.json"|"$DIR/domains.txt") ;;
+      *) target="" ;;
+    esac
+    if [ -n "$target" ] && [ -n "$backup" ] && [ -f "$backup/$(basename "$target")" ]; then
+      cp "$backup/$(basename "$target")" "$target"
+      "$DIR/gen-config.sh" >/dev/null 2>&1 || true
+      "$INIT" restart >/dev/null 2>&1 || true
+      echo "$(date '+%Y-%m-%d %H:%M:%S') watchdog: оборванный apply откатан ($target из $backup)" >> "$RECOVERY_LOG"
+    fi
+    rm -f "$APPLY_PENDING"
+    rm -rf "$APPLY_LOCK"
+  fi
+fi
+
+# --- 2. чистка старых временных файлов (брошенные загрузки/новые версии)
+find /tmp -maxdepth 1 \( -name '*.b64' -o -name 'vpntool-*' -o -name 'ks-*' -o -name 'v2ray-push-*' \) -mmin +30 2>/dev/null | while read -r p; do
+  rm -rf "$p"
+done
+find "$DIR" -maxdepth 1 \( -name '*.new.*' -o -name '*.tmp' -o -name '*.tmp.*' \) -mmin +30 2>/dev/null | while read -r p; do
+  rm -f "$p"
+done
+
 if pid_alive "$PIDFILE"; then
   if pid_alive "$FALLBACK_PID"; then
     stop_fallback
@@ -60,6 +99,20 @@ fi
 
 "$INIT" start >/dev/null 2>&1
 sleep 1
+
+# --- 3. не поднялся и исходники битые -> вернуть последнюю рабочую конфигурацию
+if ! pid_alive "$PIDFILE"; then
+  if [ -f "$GOOD/outbound.json" ] && [ -f "$GOOD/domains.txt" ]; then
+    if ! "$DIR/gen-config.sh" >/dev/null 2>&1; then
+      cp "$GOOD/domains.txt" "$DIR/domains.txt"
+      cp "$GOOD/outbound.json" "$DIR/outbound.json"
+      "$DIR/gen-config.sh" >/dev/null 2>&1 || true
+      "$INIT" start >/dev/null 2>&1
+      sleep 1
+      echo "$(date '+%Y-%m-%d %H:%M:%S') watchdog: исходники битые, восстановлен good/ ($(cat "$GOOD/stamp" 2>/dev/null))" >> "$RECOVERY_LOG"
+    fi
+  fi
+fi
 
 if pid_alive "$PIDFILE"; then
   if pid_alive "$FALLBACK_PID"; then

@@ -2,15 +2,24 @@
 # Атомарно применяет новый outbound.json или domains.txt на роутере.
 #   apply.sh outbound <newfile>
 #   apply.sh domains  <newfile>
-# Перед подменой делает бэкап в /opt/etc/xray/backup/<ts>/.
-# Если gen-config.sh (xray -test) или перезапуск S24xray не удался —
-# возвращает прежний файл, пересобирает конфиг и поднимает xray обратно.
+# Гарантии:
+#  - один apply за раз (lock), протухший lock (pid мёртв) снимается;
+#  - перед подменой бэкап в /opt/etc/xray/backup/<ts>/ и pending-маркер;
+#    если процесс оборвался, watchdog откатит цель по маркеру;
+#  - после рестарта проверка: xray жив + реальный запрос через VPN;
+#  - при ошибке проверки/рестарта/сборки конфига — откат к прежнему;
+#  - после успеха снимок в /opt/etc/xray/good/ (последняя рабочая конфигурация).
 PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 DIR=/opt/etc/xray
 GEN=$DIR/gen-config.sh
 INIT=/opt/etc/init.d/S24xray
 BACK=$DIR/backup
+GOOD=$DIR/good
+RUNDIR=/opt/var/run
+LOCK=$RUNDIR/xray-apply.lock
+PENDING=$RUNDIR/xray-apply.pending
+CURL=/opt/bin/curl
 
 kind="$1"
 src="$2"
@@ -21,12 +30,33 @@ case "$kind" in
 esac
 [ -f "$src" ] || { echo "apply: нет файла $src" >&2; exit 2; }
 
+# --- lock: один apply за раз; протухший lock (pid мёртв) снимаем
+mkdir -p "$RUNDIR"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  owner=$(cat "$LOCK/pid" 2>/dev/null)
+  if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+    echo "apply: уже идёт другая операция (pid $owner)" >&2
+    exit 1
+  fi
+  rm -rf "$LOCK"
+  mkdir "$LOCK" || { echo "apply: не удалось взять lock" >&2; exit 1; }
+fi
+echo $$ > "$LOCK/pid"
+
+cleanup() {
+  rm -f "$PENDING"
+  rm -rf "$LOCK"
+}
+trap cleanup EXIT INT TERM
+
 ts=$(date +%Y%m%d-%H%M%S)
 bd="$BACK/$ts"
 mkdir -p "$bd" || { echo "apply: не удалось создать $bd" >&2; exit 1; }
 [ -f "$target" ] && cp "$target" "$bd/$(basename "$target")"
 [ -f "$DIR/config.json" ] && cp "$DIR/config.json" "$bd/config.json"
 [ -f "$DIR/config.killswitch.json" ] && cp "$DIR/config.killswitch.json" "$bd/config.killswitch.json"
+# для watchdog: что и откуда откатывать, если apply оборвётся
+printf 'kind=%s\ntarget=%s\nbackup=%s\n' "$kind" "$target" "$bd" > "$PENDING"
 
 new="$target.new.$$"
 tr -d '\r' < "$src" > "$new" || { rm -f "$new"; echo "apply: не удалось прочитать $src" >&2; exit 1; }
@@ -45,11 +75,25 @@ if [ "$kind" = domains ]; then
   fi
 fi
 
+health_check() {
+  # реальный запрос через VPN: socks-local всегда идёт в proxy
+  i=0
+  while [ $i -lt 3 ]; do
+    code=$("$CURL" -s -o /dev/null -w '%{http_code}' -m 10 \
+      --socks5-hostname 127.0.0.1:10808 https://www.gstatic.com/generate_204 2>/dev/null)
+    [ "$code" = "204" ] && return 0
+    i=$((i + 1))
+    sleep 2
+  done
+  return 1
+}
+
 rollback() {
   if [ -f "$bd/$(basename "$target")" ]; then
     cp "$bd/$(basename "$target")" "$target"
   fi
   "$GEN" >/dev/null 2>&1 || true
+  "$INIT" restart >/dev/null 2>&1 || true
   echo "apply: откат к прежнему $kind" >&2
 }
 
@@ -63,9 +107,22 @@ fi
 if ! "$INIT" restart; then
   echo "apply: xray не поднялся с новым $kind, откат" >&2
   rollback
-  "$INIT" restart >/dev/null 2>&1 || true
   exit 1
 fi
+
+if ! health_check; then
+  echo "apply: VPN не отвечает после применения $kind, откат" >&2
+  rollback
+  exit 1
+fi
+
+# последняя рабочая конфигурация
+mkdir -p "$GOOD"
+cp "$DIR/domains.txt" "$GOOD/domains.txt" 2>/dev/null || true
+cp "$DIR/outbound.json" "$GOOD/outbound.json" 2>/dev/null || true
+cp "$DIR/config.json" "$GOOD/config.json" 2>/dev/null || true
+cp "$DIR/config.killswitch.json" "$GOOD/config.killswitch.json" 2>/dev/null || true
+date +%Y-%m-%dT%H:%M:%S > "$GOOD/stamp"
 
 # держим последние 10 бэкапов
 i=0

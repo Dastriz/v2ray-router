@@ -934,6 +934,8 @@ class App:
                     kind="primary", small=True).pack(side="left")
         make_button(rowk, "Показать полностью", self.show_key_details,
                     small=True).pack(side="left", padx=(8, 0))
+        make_button(rowk, "↩ Восстановить рабочую", self.restore_good, small=True).pack(
+            side="left", padx=(8, 0))
 
         out_outer, out = make_card(duo, "Выход в интернет через VPN",
                                    "Проверка curl с роутера через локальный SOCKS")
@@ -1999,6 +2001,31 @@ class App:
             self.log(f"Выход через VPN: {ip} ({loc}, {colo}, {proto}, {tls})", "ok")
 
         self.run_async("Проверка выхода через VPN", work, on_ok)
+
+    def restore_good(self):
+        if self.busy:
+            return
+        if not messagebox.askyesno(
+                "Восстановление",
+                "Вернуть последнюю рабочую конфигурацию (VPN-ключ и список сайтов)?\n"
+                "Текущие значения на роутере будут заменены сохранёнными.",
+                parent=self.root):
+            return
+        try:
+            r = self.make_router()
+        except Exception as exc:
+            messagebox.showerror("Восстановление", str(exc), parent=self.root)
+            return
+
+        def work():
+            out = r.must(f"exec {vpntool.R_RESTORE}")
+            return out or "рабочая конфигурация восстановлена"
+
+        def on_ok(res):
+            self.log(f"Восстановление: {res}", "ok")
+            self.connect()
+
+        self.run_async("Восстановление рабочей конфигурации", work, on_ok)
 
     def restart_xray(self):
         if self.busy:

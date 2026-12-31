@@ -102,6 +102,37 @@ sh /opt/etc/xray/uninstall.sh --keep-package
   200 КБ), чтобы access-log не съел flash. `restart` в `S24xray`
   `nat`-правила не снимает — окна без REDIRECT при смене списка/ключа нет.
 
+## Защита от сбоев и оборванных сессий
+
+Работа с роутером через ИИ или SSH может прерваться в любой момент
+(кончились лимиты, закрылось окно, пропал Wi-Fi). Каждое изменение
+оформлено как транзакция, которую роутер доводит или откатывает сам:
+
+- **apply (ключ/список)**: бэкап → pending-маркер → подмена → `xray -test`
+  → рестарт → **проверка реального запроса через VPN** (socks-local →
+  `generate_204`). Любой сбой — откат к прежнему и рестарт на старом.
+  Успех — снимок в `/opt/etc/xray/good/`.
+- **оборванный apply**: если процесс убит на середине (pending остался,
+  lock-процесс мёртв), cron-сторож в течение минуты сам откатит цель
+  из бэкапа по pending-маркеру и поднимет Xray.
+- **битые исходники**: если Xray не стартует и `gen-config.sh` не может
+  собрать конфиг, сторож вернёт `domains.txt` + `outbound.json` из `good/`
+  и запустит Xray. События пишутся в `/opt/var/log/xray-recovery.log`.
+- **оборванная заливка**: временные файлы (`/tmp/*.b64`, `vpntool-*`,
+  `v2ray-push-*`, `*.new.*`) старше 30 минут чистит сторож.
+- **обновление скриптов** — одной командой `vpntool.py push` (или кнопкой
+  в GUI): загрузка с проверкой md5, установка из staging, `xray -test`,
+  рестарт, проверка VPN, при ошибке — откат скриптов.
+- **ручной откат** — `vpntool.py restore` (good/) или
+  `vpntool.py restore --backup <ts>`; на роутере `/opt/etc/xray/restore.sh`.
+  В GUI — кнопка «↩ Восстановить рабочую» на обзоре.
+
+Если сессия ИИ прервалась посреди настройки: подождать до 1 минуты
+(сторож сам вернёт рабочее состояние), затем проверить
+`vpntool.py status --check`; при необходимости — `vpntool.py restore`.
+Новые правки после обрыва начинать с `vpntool.py status`, а не с
+повторения полувыполненных шагов.
+
 ## Файлы на роутере
 
 | путь | зачем |
@@ -111,8 +142,11 @@ sh /opt/etc/xray/uninstall.sh --keep-package
 | `/opt/etc/xray/gen-config.sh` | собирает `config.json` из `outbound.json` + `domains.txt`, проверяет `xray -test` |
 | `/opt/etc/xray/config.json` | сгенерированный конфиг Xray |
 | `/opt/etc/xray/config.killswitch.json` | резервный конфиг для kill switch: домены списка → `block`, остальное → `direct` |
-| `/opt/etc/xray/apply.sh` | атомарное применение `outbound`/`domains`: бэкап, `xray -test`, рестарт, откат |
-| `/opt/etc/xray/backup/<ts>/` | последние 10 бэкапов |
+| `/opt/etc/xray/apply.sh` | атомарное применение `outbound`/`domains`: lock, бэкап, pending, `xray -test`, рестарт, health-check, откат |
+| `/opt/etc/xray/restore.sh` | вернуть `good/` или `backup/<ts>`: `restore.sh [good | backup <ts> | list]` |
+| `/opt/etc/xray/update.sh` | атомарное обновление скриптов из staging-каталога с откатом |
+| `/opt/etc/xray/good/` | последняя рабочая конфигурация (domains, outbound, config) + `stamp` |
+| `/opt/etc/xray/backup/<ts>/` | последние 10 бэкапов (плюс `scripts-<ts>/` — бэкапы скриптов) |
 | `/opt/etc/xray/redirect-rules.sh` | `nat`-цепочка `XRAY_REDIRECT` и защита порта `12345` |
 | `/opt/etc/xray/xray-ai` | управление списком на роутере: `list / add / del / reload` |
 | `/opt/etc/xray/watchdog.sh` | сторож + ротация лога |
@@ -122,6 +156,7 @@ sh /opt/etc/xray/uninstall.sh --keep-package
 | `/opt/etc/ndm/netfilter.d/120-xray-redirect.sh` | NDM-хук для таблицы `nat` |
 | `/opt/etc/cron.1min/xray-watchdog.sh` | cron раз в минуту |
 | `/opt/var/log/xray.log` | лог Xray |
+| `/opt/var/log/xray-recovery.log` | журнал авто-восстановлений (watchdog) |
 
 ## V2RayRouter.exe — настольная программа (Windows)
 
@@ -212,6 +247,10 @@ python vpntool.py reload                 # пересобрать конфиг �
 python vpntool.py killswitch status      # состояние kill switch
 python vpntool.py killswitch on          # при падении Xray не пускать сайты напрямую
 python vpntool.py killswitch off         # при падении Xray снимать REDIRECT (LAN без интернета не остаётся)
+python vpntool.py restore                # вернуть последнюю рабочую конфигурацию (good/)
+python vpntool.py restore --list         # показать good и бэкапы
+python vpntool.py restore --backup 20261231-160124   # вернуть конкретный бэкап
+python vpntool.py push                   # залить скрипты router/ на роутер (md5 + откат при ошибке)
 python vpntool.py sync                   # стянуть domains.txt и outbound.json с роутера в router/
 ```
 

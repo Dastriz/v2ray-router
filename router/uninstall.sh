@@ -40,7 +40,7 @@ while iptables -w -D INPUT -i br0 -p tcp --dport 12345 -m conntrack ! --ctstate 
 
 # 2. Удалить скрипты и конфиги
 rm -f "$CRON" "$HOOK" "$INIT" "$LOGFILE" "$PIDFILE" "$FALLBACK_PID"
-rm -rf "$LOCKDIR" "$DIR"
+rm -rf "$LOCKDIR" "$DIR" /opt/var/run/xray-apply.lock /opt/var/run/xray-apply.pending /opt/var/log/xray-recovery.log
 
 # 3. Убрать пакет xray-core (по желанию можно оставить)
 if [ "$KEEP_PKG" = 0 ] && [ -x /opt/bin/opkg ]; then
