@@ -34,6 +34,14 @@ up() {
     -m conntrack ! --ctstate DNAT -j DROP 2>/dev/null || \
   iptables -w -I INPUT -i br0 -p tcp --dport "$PORT" \
     -m conntrack ! --ctstate DNAT -j DROP 2>/dev/null || true
+
+  # Закрыть IPv6-обход VPN: Teredo (UDP 3544) и 6in4/6to4 (proto 41) из LAN.
+  # Роутер отдаёт LAN только link-local IPv6, поэтому рабочий IPv6 у клиентов —
+  # это туннель внутри IPv4 в обход REDIRECT; режем его на выходе из br0.
+  iptables -w -C FORWARD -i br0 -p udp --dport 3544 -j DROP 2>/dev/null || \
+    iptables -w -I FORWARD 1 -i br0 -p udp --dport 3544 -j DROP || exit 1
+  iptables -w -C FORWARD -i br0 -p 41 -j DROP 2>/dev/null || \
+    iptables -w -I FORWARD 1 -i br0 -p 41 -j DROP || exit 1
 }
 
 down() {
@@ -42,6 +50,8 @@ down() {
   iptables -w -t nat -X "$CHAIN" 2>/dev/null || true
   while iptables -w -D INPUT -i br0 -p tcp --dport "$PORT" \
       -m conntrack ! --ctstate DNAT -j DROP 2>/dev/null; do :; done
+  while iptables -w -D FORWARD -i br0 -p udp --dport 3544 -j DROP 2>/dev/null; do :; done
+  while iptables -w -D FORWARD -i br0 -p 41 -j DROP 2>/dev/null; do :; done
 }
 
 case "$1" in

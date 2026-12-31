@@ -80,6 +80,9 @@ sh /opt/etc/xray/uninstall.sh --keep-package
   Это отключает QUIC для всего LAN-трафика `br0`, не только для списка.
 - Прямой доступ из LAN к порту `12345` закрыт (`INPUT DROP` для `br0`,
   кроме соединений, попавших через REDIRECT/DNAT).
+- IPv6-обход закрыт на `FORWARD`: Teredo (UDP 3544) и 6in4/6to4 (proto 41)
+  от `br0` дропаются — иначе клиент с Teredo/туннелем уходил бы в IPv6
+  мимо VPN (браузер по Happy Eyeballs выбирает IPv6, а REDIRECT — только IPv4).
 - TPROXY не используется: в ядре Keenetic `4.9-ndm-6` нет модуля `xt_TPROXY`.
 - Xray решает по домену (SNI / HTTP Host):
   - домен есть в `domains.txt` → outbound `proxy` (VLESS);
@@ -326,6 +329,10 @@ curl.exe -s https://chatgpt.com/cdn-cgi/trace | findstr "^ip="   # выход ч
   Xray передаёт домен в VLESS-сервер (destOverride), т.е. резолв на стороне
   выхода.
 - `br2` (172.16.1.0/24) не заворачивается в VPN.
+- Сторонние VPN-клиенты на ПК (например, Cloudflare WARP) забирают трафик
+  в обход роутера — при них сайты из списка идут не через Xray. WARP
+  отключается на доверенных сетях: `warp-cli trusted ethernet enable`
+  и `warp-cli trusted wifi enable`.
 - Сработавший kill switch — это осознанный разрыв: сайты из VPN-списка
   недоступны, пока основной Xray не поднимется (обычно ≤ 1 минуты, цикл
   cron). Такова цена отсутствия утечки; выключается

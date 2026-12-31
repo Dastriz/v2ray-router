@@ -37,6 +37,8 @@ while iptables -w -t nat -D PREROUTING -i br0 -j XRAY_REDIRECT 2>/dev/null; do :
 iptables -w -t nat -F XRAY_REDIRECT 2>/dev/null || true
 iptables -w -t nat -X XRAY_REDIRECT 2>/dev/null || true
 while iptables -w -D INPUT -i br0 -p tcp --dport 12345 -m conntrack ! --ctstate DNAT -j DROP 2>/dev/null; do :; done
+while iptables -w -D FORWARD -i br0 -p udp --dport 3544 -j DROP 2>/dev/null; do :; done
+while iptables -w -D FORWARD -i br0 -p 41 -j DROP 2>/dev/null; do :; done
 
 # 2. Удалить скрипты и конфиги
 rm -f "$CRON" "$HOOK" "$INIT" "$LOGFILE" "$PIDFILE" "$FALLBACK_PID"
