@@ -19,6 +19,14 @@ up() {
     iptables -w -t nat -A "$CHAIN" -d "$net" -j RETURN
   done
 
+  # WARP Proxy mode (MASQUE HTTP/3) ходит только UDP 443 на эндпоинты Cloudflare.
+  # Его не заворачиваем в Xray (там нет UDP-сокета), пускаем напрямую.
+  for net in 162.159.198.2/32 162.159.192.0/24 188.114.96.0/24 \
+             188.114.97.0/24 188.114.98.0/24 188.114.99.0/24; do
+    iptables -w -t nat -A "$CHAIN" -d "$net" -p udp --dport 443 \
+      -j RETURN || exit 1
+  done
+
   iptables -w -t nat -A "$CHAIN" -p udp --dport 443 \
     -j REDIRECT --to-ports "$PORT" || exit 1
 

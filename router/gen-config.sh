@@ -7,7 +7,8 @@
 # LAN-трафик заворачивается в xray через iptables REDIRECT (nat PREROUTING) на :12345.
 # Xray смотрит SNI (destOverride + routeOnly=true): домен используется только для
 # маршрутизации, адрес назначения не подменяется. Домены из списка -> proxy,
-# остальное -> direct (включая WARP-эндпоинты Cloudflare: их SNI и IP в списке нет).
+# WARP-эндпоинт (cloudflareclient.com) не входит в список -> direct.
+# Через VLESS WARP-эндпоинт не пускаем: выход отдаёт TLS unexpected EOF.
 #
 # config.killswitch.json — резервный конфиг без VPN: домены из списка уходят
 # в block (доступ к ним рвётся, прямого выхода нет), остальное — direct.

@@ -366,23 +366,56 @@ WARP-эндпоинт (162.159.198.2:443, SNI consumer-masque.cloudflareclient.c
 - На роутере `gen-config.sh` использует `routeOnly: true`: SNI применяется
   только к маршрутизации, адрес назначения не подменяется. WARP-эндпоинт
   не входит в списки и идёт direct с исходным адресом `162.159.198.2:443`.
-  Через VLESS-выход WARP-эндпоинт не пускаем — там TLS-сессия не поднимается.
+  Через VLESS-выход WARP-эндпоинт не пускаем — выход отдаёт
+  `TLS handshake failed unexpected EOF` (TCP), а UDP до WARP-эндпоинта через
+  VLESS-выход ответов не получает.
 - Из inbound'ов убран `warp-udp`.
-- Провайдер режет UDP 443/500/1701 к Cloudflare WARP, поэтому WARP переведён
-  на MASQUE HTTP/2 (`h2-only`, TCP 443) с эндпоинтом `162.159.198.2:443`.
+- Режим `Warp` (TUN) ходит MASQUE HTTP/2 (`h2-only`, TCP 443) с эндпоинтом
+  `162.159.198.2:443`; режим `proxy` (локальный SOCKS5 40000) — MASQUE
+  HTTP/3 по UDP 443, для него WARP-подсети исключены из UDP-redirect.
 
 Почему не работало раньше:
 - Клиент стоял в режиме WarpProxy: в логе `dns_mode=No DNS tunnel_mode=No Tunnel
   forward_proxy=enabled`, туннель и DNS не поднимались, connect бесконечно
   падал с `AllChecksTimedOut`. Цикл переподключений шёл каждые ~13 с.
-- WARP подключался по UDP 443/500/1701 — провайдер дропал пакеты, `AllChecksTimedOut`.
+- UDP 443 к WARP-эндпоинту заворачивался в Xray :12345, где нет UDP-сокета,
+  и попытки MASQUE HTTP/3 падали с `AllChecksTimedOut`; после исключения
+  WARP-подсетей из UDP-redirect режим `proxy` поднимается нативно.
+- `127.0.0.1:40000` занимал старый обходной `xray.exe`
+  (`warp-local-proxy.ps1` + задача `WARP Local Proxy`), из-за чего WARP
+  падал с `ProxyAddressNotAvailable { bound_processes: Some(["xray.exe"]) }`.
+  Обход и задачу убрали.
 - При `routeOnly:false` Xray подменял адрес назначения на SNI
   `consumer-masque-proxy.cloudflareclient.com`; такого домена нет в DNS,
   соединение обрывалось с `TLS handshake failed unexpected EOF`.
-- Прямой путь до `162.159.198.2:443` периодически деградирует у провайдера
-  (в логе WARP бывает `Network: unstable` и потери), но соединение поднимается
-  и работает; через VLESS-выход WARP не поднимается (`Failed to perform happy
-  eyeballs`).
+- Прямой путь до `162.159.198.2:443` периодически деградирует у провайдера:
+  в логе WARP бывает `bytes_rexmit` 5-7% (`Network: unstable`), но туннель
+  поднимается и живёт; обход через VLESS не работает (см. выше).
+
+### Локальный прокси 127.0.0.1:40000 (режим WarpProxy)
+
+Режим `warp-cli mode proxy` (локальный SOCKS5 `127.0.0.1:40000`) работает
+нативно. Он использует MASQUE HTTP/3 по UDP 443 на эндпоинт
+`162.159.198.2:443` (SNI `consumer-masque-proxy.cloudflareclient.com`),
+поэтому в `redirect-rules.sh` добавлено исключение: UDP 443 к подсетям
+WARP-эндпоинтов (`162.159.198.2/32`, `162.159.192.0/24`,
+`188.114.96-99.0/24`) идёт direct, а не в Xray :12345.
+
+Важно: порт 40000 должен быть свободен. Старый обходной
+`warp-local-proxy.ps1` (xray.exe на 40000 + задача-сторож `WARP Local Proxy`)
+удалён — именно он занимал порт и не давал WARP поднять прокси:
+`ProxyAddressNotAvailable { bound_processes: Some(["xray.exe"]) }`.
+
+```powershell
+& 'C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe' mode proxy
+& 'C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe' connect
+curl.exe -s --socks5 127.0.0.1:40000 https://api.ipify.org   # IP Cloudflare WARP
+```
+
+Важно: в режиме `proxy` split-tunnel Exclude не действует на трафик,
+отправленный в SOCKS5 — он целиком идёт через туннель WARP (выход Cloudflare).
+Если домены из `domains.txt` должны идти через роутерный VPN, используйте
+режим `Warp` (TUN) с Exclude или не направляйте их в этот локальный прокси.
 
 Что нужно после правок:
 - `domains.txt` изменён — запустить `.\warp-exclude.ps1 -Clear -Connect`
@@ -401,6 +434,7 @@ WARP-эндпоинт (162.159.198.2:443, SNI consumer-masque.cloudflareclient.c
 curl.exe -s https://api.ipify.org                                     # IP Cloudflare WARP
 curl.exe -s https://chatgpt.com/cdn-cgi/trace | findstr "^(ip|loc)="  # ip=144.31.195.127, loc=DE (роутерный VPN)
 curl.exe -s -o NUL -w "%{http_code}" https://ya.ru/                   # 302, напрямую
+curl.exe -s --socks5-hostname 127.0.0.1:40000 https://api.ipify.org  # IP Cloudflare WARP (локальный прокси)
 ```
 
 Список в WARP нужно пересинхронизировать (`warp-exclude.ps1 -Clear -Connect`)
